@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">我爱你</string>
+    <string name="login">登录</string>
+    <string name="register">注册</string>
+    <string name="enter">进入体验</string>
+    <string name="me">我</string>
+    <string name="you">你</string>
+    <string name="agent">智能体</string>
+    <string name="moments">日常点滴</string>
+    <string name="plant">植物</string>
+</resources>
