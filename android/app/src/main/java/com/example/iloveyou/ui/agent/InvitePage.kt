@@ -16,6 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
@@ -60,6 +61,9 @@ internal fun InvitePage(
     val context = LocalContext.current
     val focus = LocalFocusManager.current
     var hint by remember(entering, invite) { mutableStateOf("") }
+    // A rejected paste must not leave the previous code ready to submit.
+    var rejected by rememberSaveable { mutableStateOf(false) }
+    val invalid = rejected || code.length > 8
     val clipboard = remember(context) { context.getSystemService(ClipboardManager::class.java) }
     val scroll = rememberScrollState()
     LaunchedEffect(entering) { scroll.scrollTo(0) }
@@ -90,23 +94,18 @@ internal fun InvitePage(
             OutlinedTextField(
                 code, { raw ->
                     val next = invitationDigits(raw, partial = true)
-                    if (next == null) {
-                        if (raw.length > 9) update("")
-                        hint = "请只输入 8 位数字"
-                    }
-                    else {
-                        update(next)
-                        hint = ""
-                    }
+                    rejected = next == null
+                    if (next != null) update(next)
+                    hint = ""
                 },
                 Modifier.fillMaxWidth(), label = { Text("对方的 8 位邀请码") },
-                singleLine = true, shape = RoundedCornerShape(18.dp),
+                singleLine = true, isError = invalid, shape = RoundedCornerShape(18.dp),
                 textStyle = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace,
                     fontSize = 21.sp, letterSpacing = 1.sp),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
                 trailingIcon = {
-                    if (code.isNotEmpty()) IconButton({ update(""); hint = "" }) {
+                    if (code.isNotEmpty()) IconButton({ update(""); rejected = false; hint = "" }) {
                         Icon(Icons.Outlined.Clear, "清空邀请码")
                     } else TextButton({
                         val next = runCatching {
@@ -114,6 +113,7 @@ internal fun InvitePage(
                         }.getOrNull()
                         if (next == null) hint = "未找到完整的 8 位邀请码，请手动输入"
                         else {
+                            rejected = false
                             update(next)
                             hint = "已粘贴，请核对邀请码"
                             focus.clearFocus()
@@ -125,8 +125,10 @@ internal fun InvitePage(
                     }
                 }
             )
+            if (invalid) Text("请核对并输入 8 位数字", color = Rose, fontSize = 14.sp,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             Button(join, Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                enabled = enabled && code.length == 8) { Text("加入共养") }
+                enabled = enabled && !invalid && code.length == 8) { Text("加入共养") }
         } else if (invite.isEmpty()) {
             Text("把邀请码发给对方。请对方登录自己的账号，选中你的名字，在「两人共养」里点「输入邀请码」。", color = Ink)
             Button(generate, Modifier.fillMaxWidth().heightIn(min = 52.dp), enabled = enabled) {

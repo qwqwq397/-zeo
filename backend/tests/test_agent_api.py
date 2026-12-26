@@ -122,6 +122,23 @@ class AgentApiTest(HttpTestCase):
         self.api(f"moments/{mid}/delete", {})
         self.api("chat", request, 404)
 
+    def test_two_devices_review_before_replacing_a_repair(self):
+        mid = self.post(self.left, "忘了说几点出发")
+        path = f"moments/{mid}/repair"
+        first = dict(repair="下次提前约好时间", relationship_id=self.left, expected_repair="")
+        second = dict(first, repair="约好八点见")
+        self.assertEqual(self.api(path, first)["repair"], first["repair"])
+        self.api(path, second, 409)
+        self.assertEqual(self.api(f"relationships/{self.left}/moments/{mid}")["repair"], first["repair"])
+        self.api(path, dict(second, relationship_id=self.right), 404)
+        self.call(path, second, self.other, 404)
+        reviewed = dict(second, expected_repair=first["repair"])
+        for _ in range(2):  # A retry after a lost response must not report a false conflict.
+            self.assertEqual(self.api(path, reviewed)["repair"], second["repair"])
+        self.api(path, first, 409)
+        self.api(path, dict(first, expected_repair="甲" * 2001), 422)
+        self.assertEqual(self.api(path, {"repair": "旧版编辑"})["repair"], "旧版编辑")
+
     def test_recall_only_on_explicit_request(self):
         mid = self.post(self.left, "海边捡贝壳", kind="sweet")
         self.post(self.right, "海边放风筝", kind="daily")

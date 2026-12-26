@@ -13,9 +13,12 @@ from app.modules.relationships.router import owned
 
 _LABELS = {"sweet": "甜蜜", "daily": "日常", "conflict": "冲突"}
 _CATEGORIES = {
-    "美好": "sweet", "甜蜜": "sweet", "日常": "daily", "冲突": "conflict",
+    "美好": "sweet", "甜蜜": "sweet", "日常": "daily", "冲突": "conflict", "矛盾": "conflict",
     "未和解": "open", "苔点": "open", "心结": "open", "未和解的冲突": "open",
+    "未和解的矛盾": "open", "未和解的心结": "open", "待和解的心结": "open",
+    "未解心结": "open", "未解的心结": "open",
     "和解": "resolved", "已和解": "resolved", "已和解的冲突": "resolved",
+    "已和解的矛盾": "resolved", "已和解的心结": "resolved", "解开的心结": "resolved",
 }
 _RECENT = {"最近", "最新", "近期", "点滴", "日常点滴", "回忆", "记录", "近况"}
 

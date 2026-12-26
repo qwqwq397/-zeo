@@ -1,4 +1,6 @@
-# 我爱你 · 梅间 1.4.3 后端
+# 我爱你 · 梅间 1.4.4 后端
+
+1.4.4 在查找点滴时新增「矛盾」「未和解的矛盾」「已和解的心结」等分类词。加引号的词仍按正文查找。手动保存和解新增可选的版本核对，数据库结构与 1.4.2 相同。
 
 手势视频可选至多 30 秒，兼容旧客户端省略 `duration_ms` 时的 10 秒默认值。相机请求录制 30 秒，导入更长原视频后可选片段。导出 MP4 上限仍为 48 MiB。网关与 API 的上传配置要一起更新。见[长片验证](../验证记录.md)和[手势测试脚本](deploy/verify_long_plum.py)。
 
@@ -48,9 +50,11 @@ python3.14 -m venv .venv
 
 以下步骤面向已配置媒体运行环境、TLS 和 systemd 的内测主机。先升级服务端，再安装新版 APK。
 
-1. 在 `backend/` 运行[自动测试](#自动测试)。用 `bash deploy/beta-package.sh > /private/tmp/meijian-beta-1.4.0.tar.gz` 生成服务包。检查归档中包含 `app/modules/auth/persistent.py`，不要打入数据库、媒体目录或凭据文件。
+从 1.4.2 或 1.4.3 升到 1.4.4，仅运行时的 `app/modules/agent/recall.py` 与 `app/modules/moments/router.py` 有变化。若其余文件摘要一致，可复制当前发布目录到新目录，更新这两个文件，按原权限校验所有应用文件。队列空闲时原子切换链接、重启 API 并按第 4 步复查。保留原有服务配置、模型、授权及数据目录。以下为包含环境更新的完整部署步骤。
+
+1. 在 `backend/` 运行[自动测试](#自动测试)。用 `bash deploy/beta-package.sh > /private/tmp/meijian-beta-1.4.4.tar.gz` 生成服务包。检查归档中包含 `app/modules/auth/persistent.py`，不要打入数据库、媒体目录或凭据文件。
 2. 在主机核对当前 `beta-current` 指向、服务单元和 `beta.env`，留存旧配置及一致的 SQLite 快照。尽量在视频和三维队列空闲时切换。三维工作进程会随 API 重启，云端提交尚未收到任务编号时中断可能导致受理状态不明。
-3. 将归档解到新的 `/opt/meijian-media/releases/beta-1.4.0-<批次>/`。比对确认配置后，在该目录运行 `sudo bash deploy/install-beta.sh`。[安装脚本](deploy/install-beta.sh)会更新 `beta.env`、服务单元、网关配置及 `beta-current` 链接，并重启 API 和网关。三维工作进程的授权与启用见[三维配置](../三维时光档案/README.md#ubuntu-内测环境)，梅团模型服务见[梅团环境](../梅团智能体/开发步骤与提示词.md)。
+3. 将归档解到新的 `/opt/meijian-media/releases/beta-1.4.4-<批次>/`。比对确认配置后，在该目录运行 `sudo bash deploy/install-beta.sh`。[安装脚本](deploy/install-beta.sh)会更新 `beta.env`、服务单元、网关配置及 `beta-current` 链接，并重启 API 和网关。三维工作进程的授权与启用见[三维配置](../三维时光档案/README.md#ubuntu-内测环境)，梅团模型服务见[梅团环境](../梅团智能体/开发步骤与提示词.md)。
 4. API 启动自动增建 `session_refresh`，保留已有账号和会话。长期登录的 `sessions.expires_at` 是整组期限，`session_refresh.access_expires_at` 是本次访问期限。检查本机与 HTTPS 的 `/health`，分别核查 API、网关、三维和梅团服务。使用虚构账号验证登录、续期、旧令牌失效、撤销和示例花园。仅健康检查通过无法验证登录恢复。
 5. 如需回退，恢复原发布链接、配置及单元，重新加载 systemd 并重启关联服务。保留新增表、最新点滴和三维额度账本。旧服务无法使用 1.4.0 签发的长期会话，用户需重新登录。
 
@@ -69,7 +73,7 @@ python3.14 -m venv .venv
 | POST `/practices/{rid}/{practice_id}/events` | 关联点滴、更新进度、修改目标或删除练习，参见[练习与点滴](#练习与点滴) |
 | POST `/media`、GET `/media/{id}` | 原始二进制请求体，设置准确的 Content-Type。视频上限 128 MiB，图片上限 48 MiB，返回 `id`。下载支持 Range |
 | POST `/moments/{rid}` | 类型 `kind` 为 `daily`、`sweet` 或 `conflict`。文字 `text` 和附件 `media_id` 至少一项，`effect` 记录展示效果。`client_id` 是本次发帖唯一标识，重试时连同原内容重发 |
-| POST `/moments/{mid}/repair`、`/moments/{mid}/delete` | 矛盾记录可写入 `repair`。删除时清空内容并清除绑定的媒体，保留幂等键防止迟到的重试恢复原文 |
+| POST `/moments/{mid}/repair`、`/moments/{mid}/delete` | 矛盾记录可写入 `repair`。可选的 `expected_repair` 传编辑前的原文，未和解时传空串。不同内容已被其他设备写入时返回 409，重新读取并核对后再提交。手动重试同一结果不会重复写入。梅团的 `only_if_unrepaired` 仍优先。旧版省略条件时保持兼容。删除时清空内容并清除绑定的媒体，保留幂等键防止迟到的重试恢复原文 |
 | POST `/film/{rid}` | 仅用于 Mac 小影，手机内测服务未开放。按 `ids` 顺序选取 1 到 5 条不同的点滴。可选 `title` 最长 24 字，`captions` 默认开启，成功直接返回 `video/mp4` |
 | POST `/photo-style` | 传入不超过 180 字的 `text`。本机模型或关键词选择色调、贴纸、景深，不向外部转发 |
 | POST `/polish` | 传入 `text, kind`，返回 `text, source` 供预览，采纳后再发布 |

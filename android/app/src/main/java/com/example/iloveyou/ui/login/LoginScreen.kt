@@ -17,6 +17,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.layout.ContentScale
@@ -182,8 +183,10 @@ private fun CredentialsForm(register: Boolean, model: SessionViewModel) {
     val context = LocalContext.current
     val focus = LocalFocusManager.current
     var cardRevision by remember(register) { mutableIntStateOf(0) }
-    var cardFilled by remember(register) { mutableStateOf(false) }
-    var isDemo by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    // Only save the origin flag and picker key. Credentials live in the view model.
+    var cardFilled by rememberSaveable(register) { mutableStateOf(false) }
+    var edits by rememberSaveable(register) { mutableIntStateOf(0) }
+    var isDemo by rememberSaveable { mutableStateOf(false) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         if (it) model.submit(isDemo) else model.permissionDenied()
     }
@@ -215,17 +218,24 @@ private fun CredentialsForm(register: Boolean, model: SessionViewModel) {
             }
         }
         if (!register && (BuildConfig.BUILD_TYPE == "beta" || BuildConfig.DEBUG)) {
-            CardImport(!model.busy) { card ->
-                if (model.entry == Entry.Login && !model.busy) {
-                    focus.clearFocus()
-                    cardRevision++
-                    cardFilled = true
-                    model.edit(username = card.username, password = card.password)
+            // Editing manually cancels a pending file read and clears any stale card warning.
+            key(edits) {
+                CardImport(!model.busy) { card ->
+                    if (model.entry == Entry.Login && !model.busy && (card != null || cardFilled)) {
+                        focus.clearFocus()
+                        cardRevision++
+                        cardFilled = card != null
+                        model.edit(username = card?.username.orEmpty(), password = card?.password.orEmpty())
+                    }
                 }
             }
         }
         OutlinedTextField(
-            value = model.username, onValueChange = { cardFilled = false; model.edit(username = it) },
+            value = model.username, onValueChange = {
+                edits++
+                model.edit(username = it, password = if (cardFilled) "" else model.password)
+                cardFilled = false
+            },
             label = { Text("用户名") }, shape = RoundedCornerShape(18.dp),
             enabled = !model.busy, singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
@@ -233,7 +243,7 @@ private fun CredentialsForm(register: Boolean, model: SessionViewModel) {
         )
         key(cardRevision) {
             SecretField(model.password, "密码", !model.busy, "password",
-                if (register) null else ({ start(false) })) { cardFilled = false; model.edit(password = it) }
+                if (register) null else ({ start(false) })) { edits++; cardFilled = false; model.edit(password = it) }
         }
         if (cardFilled) {
             Text("已填入体验卡，请核对用户名后登录。共享账号的修改会保留，体验后请退出。",

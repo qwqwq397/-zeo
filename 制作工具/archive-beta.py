@@ -5,7 +5,7 @@ from zipfile import ZipFile,ZIP_DEFLATED
 import sys
 
 base = Path(__file__).resolve().parents[1]
-version = "1.4.3"
+version = "1.4.4"
 dest = Path(sys.argv[1]).resolve()
 dest.mkdir(exist_ok=True, parents=True)
 sources = [
@@ -20,11 +20,11 @@ sources = [
     "指尖开梅/curtain.py", "指尖开梅/demo.py", "指尖开梅/probe.py", "指尖开梅/test_curtain.py",
     "指尖开梅/服务器准备.md", "指尖开梅/样片/指尖开梅.mp4", "指尖开梅/样片/手部识别实测.mp4",
     "backend/app", "backend/deploy", "backend/requirements.txt", "backend/demo.jpg",
-    "backend/demo.mp4", "backend/demo-hand.mp4", "backend/tests", "梅间使用说明-1.4.3.md", "梅间使用说明-1.4.2.md", "梅间使用说明-1.3.2.md",
+    "backend/demo.mp4", "backend/demo-hand.mp4", "backend/tests", "梅间使用说明-1.4.4.md", "梅间使用说明-1.4.3.md", "梅间使用说明-1.4.2.md", "梅间使用说明-1.3.2.md",
     "指尖开梅/art.py", "指尖开梅/gesture_fixture.py", "指尖开梅/blossom_take.py",
     "指尖开梅/rehearsal.py", "指尖开梅/requirements-demo.txt", "梅间使用说明-1.4.1.md",
     # Explicitly list the public material. The single-user cards are kept outside this tree.
-    "交付/路演/路演说明.md",
+    "交付/路演/路演说明.md", "交付/路演/评委体验.txt",
     "交付/路演/梅间-指尖开梅四连播.mp4",
     "交付/路演/放映备份/01-许棠-落日有约.mp4",
     "交付/路演/放映备份/02-沈舟-两声车铃.mp4",
@@ -79,5 +79,17 @@ assert sha256(apk.read_bytes()).hexdigest()==Path(str(apk)+".sha256").read_text(
 binary=dest/f"meijian-{version}.apk"
 binary.write_bytes(apk.read_bytes())
 (dest/"product.md").write_bytes((base/f"梅间使用说明-{version}.md").read_bytes())
+# Only these six public files may be shared. Give each judge their card separately.
+judges = dest/"judges.zip"
+public = base/"交付/路演"
+with ZipFile(judges, "w", compression=ZIP_DEFLATED) as z:
+    z.write(public/"评委体验.txt", "先读我.txt")
+    z.write(apk, apk.name)
+    z.write(Path(str(apk)+".sha256"), apk.name+".sha256")
+    for name in ("梅间-指尖开梅四连播.mp4", "素材/山与猫.md", "素材/海边与咖啡.md"):
+        z.write(public/name, name)
+with ZipFile(judges) as z:
+    assert len(z.namelist()) == 6 and z.testzip() is None
+    assert z.read(apk.name) == binary.read_bytes()
 (dest/"SHA256SUMS").write_text("".join(f"{sha256(f.read_bytes()).hexdigest()}  {f.name}\n"
-    for f in [archive, binary, dest/"product.md"]))
+    for f in [archive, binary, dest/"product.md", judges]))

@@ -1,4 +1,4 @@
-"""Run installed debug APKs against a disposable database on the Android emulator."""
+"""Run account flows by default, --all for the full suite, or name individual tests."""
 import os
 from pathlib import Path
 import socket
@@ -19,6 +19,28 @@ TESTS = ["registerAndRotate", "relaunchAndRetry", "drawerAndAccounts", "secondAc
          "prepareColdStart", "resumeColdStart"]
 
 
+# The first eleven flows have ordering dependencies and share a disposable API.
+ALL_TESTS = TESTS + [
+    "FrameFlowTest#customTagAndConcurrentEditSurviveRetry",
+    "FrameFlowTest#photoDetailsSurviveTwoPersonSave",
+    "FrameFlowTest#quizOutfitAndPair",
+    "PortraitFlowTest#viewAndSwitch",
+    "PackageTest#useAppContext",
+    "GardenSettingsTest#switchesAndStartTabSurviveRecreationWithoutSavingCredentials",
+    "GardenSettingsTest#searchHelpAndReturnToPrivacy",
+    "GardenSettingsTest#helpExpandsAndReopensGuide",
+    "data.repository.SecureStoreTest#encryptedAndBoundToEachKey",
+    "data.repository.SecureStoreTest#concurrentStoresShareOneKey",
+    "data.repository.SecureStoreTest#restoreAndClearNeverContactNetwork",
+    "ui.me.CompactFrameTest#compactNightAndMissingPerson",
+    "ui.me.PhotoEditorTest#samePartsRespondToEveryFaceControl",
+    "ui.me.PhotoEditorTest#generateChooseAndDress",
+    "ui.me.PhotoLookTest#singlePhotoBuildsEditableLook",
+    "ui.me.PhotoLookTest#missingFaceReturnsNoDraft",
+    "ui.me.PhotoLookTest#pairedPhotoRequiresSelection",
+]
+
+
 def run(path):
     process = None
     log = path.parent / "requests.log"
@@ -35,7 +57,9 @@ def run(path):
         with log.open("a") as output:
             process = subprocess.Popen(
                 [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1",
-                 "--port", str(PORT)], stdout=output,
+                 # Keep adb reverse connections from delaying intentional offline tests.
+                 "--port", str(PORT), "--timeout-keep-alive", "1",
+                 "--timeout-graceful-shutdown", "1"], stdout=output,
                 env=dict(os.environ, ILOVEYOU_DB=str(path), ILOVEYOU_ENV="development",
                          DEEPSEEK_API_KEY="", MEIJIAN_LOCAL_AI="0"),
             )
@@ -51,7 +75,8 @@ def run(path):
 
     try:
         start()
-        for test in (sys.argv[1:] or TESTS):
+        cases = ALL_TESTS if sys.argv[1:] == ["--all"] else (sys.argv[1:] or TESTS)
+        for test in cases:
             subprocess.run(ADB + ["shell", "am", "force-stop", PACKAGE], check=True)
             case = test if "#" in test else f"AccountFlowTest#{test}"
             if case == "AccountFlowTest#resumeColdStart":

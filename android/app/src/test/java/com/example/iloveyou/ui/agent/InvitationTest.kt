@@ -21,6 +21,15 @@ class InvitationTest {
         }
     }
 
+    @Test fun extraDigitCanBeEditedButNeverUsedAsACompleteCode() {
+        val overflow = invitationDigits("１２３４-５６７８９", partial = true)
+        assertEquals("123456789", overflow)
+        assertNull(invitationDigits(requireNotNull(overflow)))
+        assertEquals("12345679", invitationDigits(overflow.removeRange(7, 8)))
+        assertNull(invitationDigits("1234567890", partial = true))
+        assertNull(invitationDigits("1234567a", partial = true))
+    }
+
     @Test fun expiresAtTheExactUtcBoundary() {
         val until = "1970-01-01T00:15:00.123Z"
         assertEquals(900, inviteSeconds(until, 0))

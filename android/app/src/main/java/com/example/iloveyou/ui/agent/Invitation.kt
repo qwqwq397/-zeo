@@ -21,7 +21,8 @@ internal fun invitationDigits(raw: String, partial: Boolean = false): String? {
             else -> return null
         }
     }
-    return digits.takeIf { it.length == 8 || (partial && it.length < 8) }
+    // Keep a ninth digit visible for correction. Only a complete eight-digit code can be used.
+    return digits.takeIf { it.length == 8 || (partial && it.length <= 9) }
 }
 
 internal fun inviteSeconds(iso: String, now: Long): Int {

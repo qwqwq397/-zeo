@@ -35,6 +35,7 @@ fun AgentScreen(model: SessionViewModel) {
     val rid = model.selectedId
     val input = model.chatInput
     val canInteract = !model.sending && model.savingSuggestion == null
+    var starter by remember(model.account?.id, rid, input) { mutableStateOf<String?>(null) }
     var editing by rememberSaveable(model.account?.id, rid) { mutableStateOf<String?>(null) }
     var choosing by rememberSaveable(model.account?.id, rid) { mutableStateOf(false) }
     val draft = editing?.let { model.agentDrafts[it] }
@@ -103,11 +104,16 @@ fun AgentScreen(model: SessionViewModel) {
             }
             if (items.isEmpty() && !model.sending) item {
                 Text("从一句话开始", color = Quiet, fontSize = 13.sp, modifier = Modifier.padding(bottom = 8.dp))
-                listOf("一等不到回复，我就开始胡思乱想", "今天有件开心的事想分享", "我想好好表达自己的需要").forEach {
-                    Surface(onClick = { model.chatDraft = it }, modifier = Modifier.padding(vertical = 5.dp),
+                listOf("一等不到回复，我就开始胡思乱想", "今天有件开心的事想分享", "我想好好表达自己的需要").forEach { prompt ->
+                    Surface(onClick = {
+                        if (model.selectedId == rid && input == model.chatInput) {
+                            if (input.text.isBlank()) model.typeChat(rid, prompt)
+                            else if (input.text != prompt) starter = prompt
+                        }
+                    }, enabled = canInteract, modifier = Modifier.padding(vertical = 5.dp),
                         color = Milk, border = BorderStroke(1.dp, Rule), shape = RoundedCornerShape(17.dp)) {
                         Row(Modifier.padding(15.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(it, Modifier.weight(1f), fontSize = 14.sp)
+                            Text(prompt, Modifier.weight(1f), fontSize = 14.sp)
                             Icon(Icons.Outlined.NorthWest, "填入", tint = Rose, modifier = Modifier.size(18.dp))
                         }
                     }
@@ -130,6 +136,16 @@ fun AgentScreen(model: SessionViewModel) {
                 if (model.selectedId == rid && input == model.chatInput) model.chat("send")
             }
         }
+    }
+    starter?.let { prompt ->
+        AlertDialog(onDismissRequest = { starter = null },
+            title = { Text("替换梅团对话草稿？") },
+            text = { Text("填入「$prompt」会替换还没发送的文字。") },
+            dismissButton = { TextButton({ starter = null }) { Text("保留草稿") } },
+            confirmButton = { TextButton({
+                if (input == model.chatInput) model.typeChat(rid, prompt)
+                starter = null
+            }, enabled = canInteract) { Text("替换") } })
     }
     if (choosing) ConflictPicker(model, conflicts.values.toList(), { choosing = false }) { id ->
         model.chooseTool(rid, ChatTool.Repair, id)

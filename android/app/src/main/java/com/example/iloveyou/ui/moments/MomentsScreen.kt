@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.sp
 import com.example.iloveyou.BuildConfig
 import com.example.iloveyou.R
 import com.example.iloveyou.data.repository.GardenApi
+import com.example.iloveyou.data.repository.GardenHttpError
 import com.example.iloveyou.data.repository.Relationship
 import com.example.iloveyou.ui.theme.BrushFont
 import com.example.iloveyou.ui.theme.Ink
@@ -114,7 +115,7 @@ fun MomentsScreen(
         }
     }
     moments.firstOrNull { it.optLong("id") == repairId }?.let { note ->
-        MomentAction(api, note, false, onClose = { repairId = null }) { message ->
+        MomentAction(api, person.id, note, false, onClose = { repairId = null }) { message ->
             repairId = null
             refresh()
             scope.launch { notices.showSnackbar(message) }
@@ -436,7 +437,7 @@ private fun MomentCard(
         }
     }
     action?.let { selected ->
-        MomentAction(api, note, selected == "delete", onClose = { action = null }) { summary ->
+        MomentAction(api, rid, note, selected == "delete", onClose = { action = null }) { summary ->
             if (selected == "delete" && attachment > 0) file.delete()
             action = null
             onChange(summary)
@@ -446,12 +447,38 @@ private fun MomentCard(
 
 @Composable
 private fun MomentAction(
-    api: GardenApi, note: JSONObject, delete: Boolean, onClose: () -> Unit, onChange: (String) -> Unit
+    api: GardenApi, rid: Long, note: JSONObject, delete: Boolean, onClose: () -> Unit, onChange: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
-    var draft by rememberSaveable { mutableStateOf(note.optString("repair")) }
+    val mid = note.getLong("id")
+    // Snapshot the original with the draft, even across background refreshes and rotation.
+    var original by rememberSaveable(mid) { mutableStateOf(note.optString("repair")) }
+    var draft by rememberSaveable(mid) { mutableStateOf(original) }
+    var newer by rememberSaveable(mid) { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    newer?.let { latest ->
+        AlertDialog(
+            onDismissRequest = { newer = null },
+            title = { Text("和解已在别处更新") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text("最新内容", color = Pine)
+                    Text(latest, Modifier.padding(vertical = 8.dp))
+                    Text("我的草稿", color = Pine)
+                    Text(draft, Modifier.padding(vertical = 8.dp))
+                    Text("继续编辑会保留你的草稿，再次保存才会替换最新内容。", color = Mist)
+                }
+            },
+            confirmButton = {
+                TextButton({ original = latest; newer = null }) { Text("继续编辑") }
+            },
+            dismissButton = {
+                TextButton({ onChange("已保留最新和解") }) { Text("保留新版") }
+            }
+        )
+        return
+    }
     AlertDialog(
         onDismissRequest = { if (!busy) onClose() },
         title = { Text(if (delete) "删除这条点滴？" else "后来，发生了什么？") },
@@ -478,7 +505,14 @@ private fun MomentAction(
                             if (delete) {
                                 api.post("$path/delete")
                             } else {
-                                api.post("$path/repair", JSONObject().put("repair", draft.trim()))
+                                try {
+                                    api.post("$path/repair", JSONObject().put("repair", draft.trim())
+                                        .put("relationship_id", rid).put("expected_repair", original))
+                                } catch (e: GardenHttpError) {
+                                    if (e.status != 409) throw e
+                                    newer = api.get("relationships/$rid/moments/$mid").getString("repair")
+                                    return@launch
+                                }
                             }
                             onChange(if (delete) "点滴已删除" else "已记下和解，苔点也会慢慢退去")
                         } catch (e: Exception) {

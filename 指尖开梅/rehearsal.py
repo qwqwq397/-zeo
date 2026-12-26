@@ -143,4 +143,3 @@ if __name__=='__main__':
     if args.dest.exists():parser.error('请指定新文件')
     if args.input:guide(args.input,args.dest)
     else:postcard(args.dest)
-

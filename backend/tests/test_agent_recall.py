@@ -85,6 +85,21 @@ class RecallTest(unittest.TestCase):
         self.db.commit()
         self.assertIn("折扣 20%", self.search("%"))
 
+    def test_conflict_aliases_respect_status_and_explicit_literals(self):
+        for term in ("矛盾", "请帮我找找最近的矛盾记录"):
+            self.assertEqual(self.search(term), self.search("冲突"))
+        for term in ("未解心结", "未解的心结", "未和解的矛盾", "未和解的心结", "待和解的心结"):
+            self.assertEqual(self.search(term), self.search("未和解"))
+        for term in ("已和解的矛盾", "已和解的心结", "解开的心结"):
+            self.assertEqual(self.search(term), self.search("已和解"))
+        self.add(9, "今天学了矛盾这个词")
+        self.db.commit()
+        self.assertNotIn("这个词", self.search("矛盾"))
+        for term in ("「矛盾」", "关于矛盾的点滴"):
+            self.assertIn("这个词", self.search(term))
+            self.assertNotIn("取书", self.search(term))
+        self.assertIn("没有找到", self.search("没见过的矛盾"))
+
     def test_media_and_long_excerpt(self):
         self.add(9, "", media_id=1, media_type="image")
         self.add(10, "梅" * 200 + "河岸\n走走" + "柳" * 400)

@@ -118,4 +118,3 @@ if __name__=="__main__":
                 for mid in demo.notes:demo.request(f"moments/{mid}/delete",{})
             finally:
                 if demo.token:demo.request("auth/logout",{})
-

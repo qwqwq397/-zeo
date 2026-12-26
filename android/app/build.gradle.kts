@@ -14,8 +14,8 @@ android {
         applicationId = "com.example.iloveyou.meijian"
         minSdk = 24
         targetSdk = 37
-        versionCode = 21
-        versionName = "1.4.3"
+        versionCode = 22
+        versionName = "1.4.4"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

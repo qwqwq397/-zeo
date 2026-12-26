@@ -334,6 +334,15 @@ class AccountFlowTest {
         val model = session()
         val rid = idealId(model)
         ui.waitUntil(12000) { model.selectedId == rid && model.chatDraft == "还没有发给梅团的话" }
+        tap("梅团")
+        val starter = "一等不到回复，我就开始胡思乱想"
+        tap(starter)
+        tap("保留草稿")
+        ui.onNode(hasSetTextAction()).assertTextContains("还没有发给梅团的话")
+        tap(starter)
+        tap("替换")
+        ui.onNode(hasSetTextAction()).assertTextContains(starter)
+        tap("点滴")
         await("文字草稿 · 冲突")
         ui.onNodeWithTag("resumeMomentDraft").performClick()
         ui.onNodeWithTag("momentBody").assertTextContains("刚才没有说完")
@@ -440,6 +449,18 @@ class AccountFlowTest {
         val repair = "我们聊清了事情，也约好提前说一声。"
         ui.onNode(hasSetTextAction()).performTextReplacement(repair)
         Espresso.closeSoftKeyboard()
+        // Another device updates this same conflict while the editor is still open.
+        val model = session()
+        val mid = ui.runOnIdle { model.garden!!.getJSONArray("moments").getJSONObject(0).getLong("id") }
+        val newer = "已经说好下次提前发消息。"
+        kotlinx.coroutines.runBlocking {
+            model.gardenApi.post("moments/$mid/repair", JSONObject().put("repair", newer))
+        }
+        tap("保存和解")
+        await("和解已在别处更新")
+        await(newer)
+        tap("继续编辑")
+        ui.onNode(hasSetTextAction()).assertTextContains(repair)
         tap("保存和解")
         await(repair)
         tap("梅园")
@@ -484,6 +505,15 @@ class AccountFlowTest {
         ui.onNode(ticket).assertDoesNotExist()
         tap("输入邀请码")
         ui.onNode(hasSetTextAction()).performTextReplacement("123")
+        ui.onNodeWithText("加入共养").assertIsNotEnabled()
+        ui.onNode(hasSetTextAction()).performTextReplacement("12345678")
+        ui.onNodeWithText("加入共养").assertIsEnabled()
+        ui.onNode(hasSetTextAction()).performTextReplacement("123456789")
+        ui.onNode(hasSetTextAction()).assertTextContains("123456789")
+        ui.onNodeWithText("加入共养").assertIsNotEnabled()
+        ui.onNode(hasSetTextAction()).performTextReplacement("12345679")
+        ui.onNodeWithText("加入共养").assertIsEnabled()
+        ui.onNode(hasSetTextAction()).performTextReplacement("1234567a")
         ui.onNodeWithText("加入共养").assertIsNotEnabled()
         ui.onNode(hasSetTextAction()).performTextReplacement("0000 0000")
         Espresso.closeSoftKeyboard()

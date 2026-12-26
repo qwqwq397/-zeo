@@ -428,4 +428,3 @@ if __name__=='__main__':
             frame(time,360,640).makeImageSnapshot().save(str(args.dest/f'f{time}.png'),sk.kPNG)
     else:
         encode(args.dest,args.seconds)
-
