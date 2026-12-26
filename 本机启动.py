@@ -24,9 +24,10 @@ LOCAL = build_opener(ProxyHandler({}))
 PORTS = {"ai": 8766, "api": 8765, "pai": 18765}
 
 
-def signature(pid):
-    # Match process start time as well as command, to avoid reusing a stale PID.
+def signature(pid, *, legacy=False):
+    # Finder and shell launches can use different languages for ps's start date.
     info = sp.run(["/bin/ps", "-ww", "-p", str(pid), "-o", "lstart=,command="],
+                  env=None if legacy else {**os.environ, "LC_ALL": "C"},
                   text=True, capture_output=True).stdout.strip()
     return hashlib.sha256(info.encode()).hexdigest() if info else None
 
@@ -35,7 +36,8 @@ def running(name):
     path = VAR / f"{name}.pid"
     if path.exists():
         pid, saved = path.read_text().strip().split()
-        if int(pid) > 1 and signature(pid) == saved:
+        # Accept older markers without changing a live worker's session file.
+        if int(pid) > 1 and (signature(pid) == saved or signature(pid, legacy=True) == saved):
             return int(pid)
         path.unlink()
     return None
@@ -145,7 +147,7 @@ def find_avd():
                 return device
 
 
-def install(apk, pai):
+def install(apk, pai, hy3d=False):
     package = PACKAGE + (".pai" if pai else "")
     device = find_avd()
     if not device:
@@ -173,8 +175,11 @@ def install(apk, pai):
                  package + "/com.example.iloveyou.MainActivity")
     if "Error:" in launch or "Status: timeout" in launch:
         raise RuntimeError("应用启动超时。请在模拟器中打开对应的梅间版本。")
-    print("已打开「梅间 · 联调」。" if pai else "已打开「我爱你 · 梅间」。",
-          "点「登录」→「参观示例花园」，或注册自己的账号。")
+    if hy3d:
+        print("请注册或登录梅间普通账号。确认能进入自己的花园后，再回到此窗口输入用户名。")
+    else:
+        print("已打开「梅间 · 联调」。" if pai else "已打开「我爱你 · 梅间」。",
+              "点「登录」→「参观示例花园」，或注册自己的账号。")
 
 
 def build(apk, pai):
@@ -191,8 +196,13 @@ def main():
     parser.add_argument("--build", action="store_true")
     parser.add_argument("--services", action="store_true")
     parser.add_argument("--pai", action="store_true")
+    parser.add_argument("--hy3d", action="store_true", help="使用独立的立体回忆调试包")
     args = parser.parse_args()
     apk = APK.with_name("梅间-服务器联调.apk") if args.pai else APK
+    if args.hy3d:
+        if args.pai:
+            parser.error("立体回忆调试包只连接本机后端")
+        apk = APK.with_name("梅间-混元调试版.apk")
     os.umask(0o077)
     VAR.mkdir(exist_ok=True)
     with (VAR / "launcher.lock").open("w") as lock:
@@ -206,7 +216,7 @@ def main():
         else:
             start()
         if not args.services:
-            install(apk, args.pai)
+            install(apk, args.pai, args.hy3d)
 
 
 if __name__ == "__main__":

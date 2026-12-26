@@ -8,6 +8,7 @@ import com.example.iloveyou.data.repository.rows
 import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -33,7 +34,8 @@ internal data class PortraitSource(
 
 internal data class PortraitTake(
     val id: String, val mid: Long, val media: Long, val day: String,
-    val state: String, val sample: Boolean, val frame: PortraitFrame, val error: String
+    val state: String, val sample: Boolean, val frame: PortraitFrame, val error: String,
+    val phase: String = ""
 ) {
     val waiting get() = state == "queued" || state == "processing"
     val saved get() = state == "saved"
@@ -44,9 +46,15 @@ internal data class PortraitTake(
     }
     val progress get() = when (state) {
         "queued" -> "正在排队"
-        "processing" -> if (sample) "正在准备示例" else "正在生成"
+        "processing" -> if (sample) "正在准备示例" else when (phase) {
+            "submitting" -> "正在提交给腾讯云"
+            "generating" -> "混元正在生成模型"
+            "downloading" -> "正在取回模型"
+            "uncertain" -> "等待确认受理状态"
+            else -> "正在生成"
+        }
         "preview" -> "等待确认"
-        "failed" -> "制作未完成"
+        "failed" -> if (phase == "uncertain") "受理状态待核实" else "制作未完成"
         "expired" -> "预览已过期"
         else -> "已收藏"
     }
@@ -59,7 +67,7 @@ internal data class PortraitTake(
                 item.getString("captured_on"), item.getString("state"), item.getBoolean("sample"),
                 PortraitFrame(crop.getInt("rotation"), crop.getDouble("left").toFloat(),
                     crop.getDouble("top").toFloat(), crop.getDouble("right").toFloat(),
-                    crop.getDouble("bottom").toFloat()), item.optString("error")
+                    crop.getDouble("bottom").toFloat()), item.optString("error"), item.optString("phase")
             )
         }
     }
@@ -77,8 +85,12 @@ internal class PortraitBook(val api: GardenApi, val rid: Long, private val entry
         private set
     var title by mutableStateOf("")
         private set
-    var sample by mutableStateOf(false)
+    private var mode by mutableStateOf("disabled")
+    val sample get() = mode == "sample" && (BuildConfig.DEBUG || BuildConfig.BUILD_TYPE == "beta")
+    val hunyuan get() = mode == "hunyuan"
+    var remaining by mutableIntStateOf(0)
         private set
+    val canStart get() = (sample || (hunyuan && remaining > 0)) && entries.none { it.waiting }
     var ready by mutableStateOf(false)
         private set
     var busy by mutableStateOf(false)
@@ -111,7 +123,7 @@ internal class PortraitBook(val api: GardenApi, val rid: Long, private val entry
         if (busy) return
         busy = true
         error = null
-        scope.launch {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 block()
             } catch (e: Exception) {
@@ -130,9 +142,10 @@ internal class PortraitBook(val api: GardenApi, val rid: Long, private val entry
     suspend fun refresh() {
         val data = api.get(root)
         currentCoroutineContext().ensureActive()
-        sample = (BuildConfig.DEBUG || BuildConfig.BUILD_TYPE == "beta") && data.optString("mode") == "sample"
+        mode = data.optString("mode")
+        remaining = data.optInt("remaining", 0).coerceAtLeast(0)
         title = data.optString("name")
-        entries = data.rows().map { PortraitTake.read(it) }.filter { !it.sample || sample }
+        entries = data.rows().map { PortraitTake.read(it) }.filter { it.sample == sample }
         if (page == PortraitPage.Task && task == null) home()
         if (selected == null || saved.none { it.id == selected }) selected = saved.firstOrNull()?.id
         if (initial && entry != null) {
@@ -194,24 +207,45 @@ internal class PortraitBook(val api: GardenApi, val rid: Long, private val entry
     }
 
     fun reframe(value: PortraitFrame) {
+        if (frame == value) return
         frame = value
         request = UUID.randomUUID().toString()
     }
 
     fun date(value: String) {
+        if (day == value) return
         day = value
         request = UUID.randomUUID().toString()
     }
 
-    suspend fun start() {
+    suspend fun start(authorized: Boolean) {
         val note = source ?: return
-        if (!sample || !portraitDateValid(day)) return
+        if (!ready || !canStart || !portraitDateValid(day) || (hunyuan && !authorized)) return
         val crop = JSONObject().put("rotation", frame.rotation)
             .put("left", frame.left.toDouble()).put("top", frame.top.toDouble())
             .put("right", frame.right.toDouble()).put("bottom", frame.bottom.toDouble())
         val body = JSONObject().put("client_id", request).put("captured_on", day)
             .put("moment_id", note.mid).put("media_id", note.media).put("frame", crop)
-        val result = PortraitTake.read(api.post(root, body))
+        if (hunyuan) body.put("consent", "hy-3d-3.6-flash-v1")
+        val result = try {
+            PortraitTake.read(api.post(root, body)).also {
+                if (it.sample != sample || it.mid != note.mid || it.media != note.media) {
+                    throw IOException("任务返回的照片或生成方式与选择不符，请重新读取")
+                }
+            }
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            // An interrupted POST may already have started a billable job. Reconcile by
+            // GET before enabling the form again, retaining this composition's client_id.
+            if (hunyuan) {
+                ready = false
+                if (e !is GardenHttpError || e.status >= 500 || e.status == 408) {
+                    throw IOException("未能确认是否已提交。请先重新读取档案，避免重复扣费。", e)
+                }
+            }
+            throw e
+        }
+        if (hunyuan) remaining = (remaining - 1).coerceAtLeast(0)
         source = null
         entries = listOf(result) + entries.filterNot { it.id == result.id }
         if (result.saved) {
@@ -223,11 +257,11 @@ internal class PortraitBook(val api: GardenApi, val rid: Long, private val entry
     suspend fun poll(item: PortraitTake) {
         var latest = item
         while (latest.waiting && !busy) {
-            delay(950)
+            delay(if (item.sample) 950L else 3_000L)
             if (busy || entries.none { it.id == item.id }) return
             latest = PortraitTake.read(api.get("$root/${item.id}"))
             currentCoroutineContext().ensureActive()
-            if (busy) return
+            if (busy || entries.none { it.id == item.id }) return
             entries = entries.map { if (it.id == item.id) latest else it }
         }
     }
@@ -247,6 +281,8 @@ internal class PortraitBook(val api: GardenApi, val rid: Long, private val entry
         entries = entries.filterNot { it.id == item.id || (item.saved && it.mid == item.mid) }
         if (selected == item.id) selected = saved.firstOrNull()?.id
         home()
-        if (editAgain) edit(item.mid, item)
+        // A queued job cancelled before upload can return its local reservation.
+        if (!item.sample) refresh()
+        if (editAgain && canStart) edit(item.mid, item)
     }
 }

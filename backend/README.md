@@ -1,5 +1,7 @@
 # 我爱你 · 梅间 | Mac 本地服务
 
+> 当前手机内测环境的配置、验证和恢复方法见[内测交付](../内测交付.md)。下方本机命令仅用于开发。
+
 在副本的 `backend/` 目录运行。Python 3.14 已安装时可用以下命令准备独立环境。已有 `.venv` 可以直接运行第三行。
 
 ```sh
@@ -28,6 +30,9 @@ python3.14 -m venv .venv
 | GET `/garden/{rid}` | 一次获取本人画像、对象画像、树与倒序点滴，键名为 `me, you, tree, moments` |
 | GET `/garden/{rid}/history` | 返回按时间排列的生长回放 `items`。每一帧有 `date, title, text, tree`，末帧的 `tree` 与花园一致 |
 | GET、POST `/profiles/{id}` | 0 为本人，其他为关系 ID。读取或全量保存 `emoji, outfit, bio, ideal, strengths[], growth[]` |
+| GET、POST `/profile-extras/{subject}` | 0 为本人，其他为关系 ID。单独读取或保存造型、衣橱、标签和榜样标记，参见[双人画像](#双人画像) |
+| GET、POST `/practices/{rid}` | 读取本关系的练习列表 `items` 或新建一项练习 |
+| POST `/practices/{rid}/{practice_id}/events` | 关联点滴、更新进度、修改目标或删除练习，参见[练习与点滴](#练习与点滴) |
 | POST `/media`、GET `/media/{id}` | 原始二进制请求体，设置准确的 Content-Type。上限 48 MiB，返回 `id`。下载支持 Range |
 | POST `/moments/{rid}` | 类型 `kind` 为 `daily`、`sweet` 或 `conflict`。文字 `text` 和附件 `media_id` 至少一项，`effect` 记录展示效果。`client_id` 是本次发帖唯一标识，重试时连同原内容重发 |
 | POST `/moments/{mid}/repair`、`/moments/{mid}/delete` | 矛盾记录可写入 `repair`。删除时清空内容并清除绑定的媒体，保留幂等键防止迟到的重试恢复原文 |
@@ -41,6 +46,90 @@ python3.14 -m venv .venv
 | POST `/link/{rid}/message`、`/leave` | 提交 `text` 与可选 `pair_id`。解绑时删除双方配对及该对话，未使用的邀请码一并作废 |
 
 授权按登录账号和记录所属关系检查。共养仅交换用户名、私信和浇水贡献。双方的画像、相册、日记、AI 对话、成长分数与苔点都属于各自的花园。单次媒体只可绑定一条点滴。服务启动时清理超过 24 小时未使用的附件。
+
+## 双人画像
+
+服务启动时补建 [profile_extras、practices 和 practice_events 三张表](app/db/frames.py)。已有账号可直接使用，旧客户端保存六个原画像字段不会覆盖新数据。新建示例花园后，可以查看本人、小林和理想自我的示例造型。共养双方各自填写自己的两份画像，接口不会读取伙伴的画像或练习。扩展数据不进入梅树计分或生长回放。
+
+[画像扩展](app/modules/me/extras.py)按会话账号和主体编号保存。先 GET 读取 `revision, avatar, wardrobe, tags, inspiration`。未保存时返回版本 0、空衣橱和标签、空造型 `null`，不会写库。编辑后将 `revision` 改名为 `base_revision`，连同其余字段一起 POST。提交的是完整扩展，省略的字段恢复默认值。保存成功返回递增后的版本及完整内容。遇到 409 时保留本地修改，重新读取后比对，避免直接覆盖其他设备的编辑。
+
+下面展示首次为小林保存一个造型和一枚标签的请求体。已保存过的示例账号需按实际读取结果编辑。
+
+```json
+{
+  "base_revision": 0,
+  "avatar": {"version": 1, "style": "chibi", "glasses": 1, "prop": "camera", "propTagId": "light"},
+  "wardrobe": {},
+  "tags": [{
+    "id": "light", "label": "出片担当", "category": "skill", "source": "library",
+    "perspective": "observed", "pinned": true, "topic": "photography",
+    "note": "那天下午，你绕到树的另一边，等阳光照透了花瓣。"
+  }],
+  "inspiration": false
+}
+```
+
+- `avatar` 只收可编辑的造型参数。风格为 `illustration`、`manga`、`chibi` 或 `emoji`。部件和色板用整数编号，身形用 1 至 5 档。原照、脸部坐标、身高体重原值不属于接口字段。此接口与点滴媒体上传和三维时光档案相互独立。
+- `wardrobe` 是搭配名称到造型参数的映射，最多 6 套。当前造型的非空 `propTagId` 必须指向本人这份画像内的标签。衣橱中的搭配要清空该引用，以便标签删除后仍能试穿。
+- 每人最多 32 枚标签、2 枚置顶。同一画像内的标签编号和名称各自唯一，名称去掉开头的井号与空白后限 80 字，`note` 限 500 字。兴趣主题用 `topic`，偏好用 `axis` 和 `side`。答题仅保留已采纳的标签及来源、版本，接口不收原始答案。榜样标记仅允许在 `other` 关系上开启。
+
+### 练习与点滴
+
+[练习接口](app/modules/me/practices.py)只处理当前账号名下的指定关系。GET 按新建顺序从新到旧返回练习。新建时提交非空 `client_id` 和最长 500 字的 `title`，纯文字练习默认从 0 到 1。三步练习可用下列请求体，每一步最多 200 字。
+
+```json
+{
+  "client_id": "photo-practice-1", "title": "试着给同一枝梅花找光",
+  "steps": ["拍清一枝花", "换两个方向试光", "用三张照片讲故事"],
+  "start": 1, "target": 2, "observed": 3
+}
+```
+
+创建成功返回练习编号 `id`、版本 `revision`（初始为 1）、当前进度 `current`、暂停状态 `paused`、已关联的 `moment_ids` 和历程 `events`，以及题目和刻度。榜样位置 `observed` 可为空，练习只按自己选择的目标 `target` 推进。
+
+向对应练习的 `events` 路径提交操作。例如首次确认一步时发送 `{"client_id":"step-1","base_revision":1,"action":"complete"}`。成功返回更新后的练习，删除时仅返回 `id` 和 `deleted`。
+
+| 操作 | 规则 |
+| --- | --- |
+| `link`、`unlink` | 另传同一关系下未删除的 `moment_id`。关联只存编号，发布或关联点滴均不会自动完成练习 |
+| `complete`、`undo` | 完成一次加一步，达到目标后停止。撤销一次退一步，不能低于起点 |
+| `pause`、`resume` | 暂停时不能完成新的一步，恢复后可继续 |
+| `target` | 另传 `target`，仅三步练习可调整，取 1 到 3 且不得低于当前进度 |
+| `delete` | 清除练习内容和历程，保留防止重试重建的标记，原点滴不受影响 |
+
+每次创建或操作都要用新的 `client_id`，网络重试则复用原编号和原请求。创建编号在同一关系内唯一，操作编号在同一练习内唯一。重复请求返回该次操作的结果，内容不同或提交了过期版本会返回 409。删除点滴时在同一事务里清除历程中的点滴引用，更新关联练习的版本，保留已确认的进度。客户端需刷新练习后再操作。
+
+## 指尖开梅
+
+[联调环境](../指尖开梅/服务器准备.md)在独立 SQLite 库上运行。新客户端上传媒体时同时传 `X-Relationship-Id` 和 `Idempotency-Key`，幂等重试返回原回执，旧客户端可省略两者。照片验证解码，视频只探测首帧。通过 `GET /relationships/{rid}/moments` 按 `q`、`date`、`kind`、`cursor` 筛选，单条追加 `/{mid}`。手势任务使用独立的[清单和保存接口](../指尖开梅/README.md#6-接入点滴与任务生命周期)，由[单任务队列](app/modules/moments/plum_worker.py)调度。
+
+Mac 联调环境位于 `var/plum`。从项目根目录运行本机启动脚本时会自动发现。直接启动 Uvicorn 时，在 backend 目录设置以下参数。服务端只读取本地模型。
+
+```sh
+export PLUM_PYTHON="$PWD/var/plum/venv/bin/python"
+export PLUM_MODEL_DIR="$PWD/var/plum/models"
+.venv/bin/python -B -m unittest discover -s tests -p 'test_plum_jobs.py' -v
+"$PLUM_PYTHON" -B -m unittest discover -s tests -p 'test_plum_engine.py' -v
+```
+
+## 三维时光档案
+
+以下是梅间内部接口，使用当前会话和关系权限。示例由本地线程制作。真实生成使用独立的 [TokenHub 工作进程](app/modules/portraits/cloud_worker.py)，需要单独授权并启动，未配置时仍可读已保存的模型。参见[本机和 Ubuntu 配置](../三维时光档案/README.md)。
+
+| 操作 | 行为 |
+| --- | --- |
+| GET `/relationships/{rid}/moments?photos_only=true` | 用原帖分页规则选取照片，沿用原有游标 |
+| GET `/relationships/{rid}/portraits` | 返回模式 `sample`、`disabled` 或 `hunyuan`，以及任务、收藏和本库剩余次数 `remaining`。该数字不读取腾讯云余额。日期支持年月日、年份、空串 |
+| POST `/relationships/{rid}/portraits` | 带上 `client_id`（UUID）、`moment_id`、`media_id`、`captured_on` 和 `frame`。构图含顺时针 `rotation` 和旋转后归一化 `left, top, right, bottom`。真实模式另需单次确认 `consent=hy-3d-3.6-flash-v1`，示例不得传。相同请求复用原 UUID 并返回 202 |
+| GET `/relationships/{rid}/portraits/{key}` | 读取同一次任务的最新状态。预览最长保留 24 小时 |
+| GET `/relationships/{rid}/portraits/{key}/cover` 或 `/model` | 重新核对原帖、图片和账号后返回私有 JPEG 封面或自包含 GLB。只允许读取待预览及已保存的文件 |
+| POST `/relationships/{rid}/portraits/{key}/save` | 确认收藏，用新版本替换同一原帖的旧收藏 |
+| POST `/relationships/{rid}/portraits/{key}/discard` | 取消任务或丢弃本次预览，保留旧收藏 |
+| POST `/relationships/{rid}/portraits/{key}/delete` | 删除本档案及其待处理版本，保留原帖。删除原帖时也会联动撤销档案 |
+
+启动时自动建表。在原有 `portrait_sample_gardens` 和 `portrait_takes` 之外增加 `portrait_generator`（进程心跳和账号授权）与 `portrait_cloud_jobs`（授权版本、后台阶段、提交时间、任务 ID），已有档案无需重建。对外只返回阶段 `phase`，不返回供应商任务编号和签名链接。接收响应前先持久化提交标记。已取得任务 ID 时重启只查进度，未取得时按受理不明处理。未发出的任务在 5 分钟后失效。预览最长 24 小时，保存后可继续回看。
+
+默认文件目录是 `var/dev.sqlite3.portraits/`，随 `ILOVEYOU_DB` 变化。备份时停止两个进程，将数据库、媒体和此目录一并复制。恢复历史备份前核对云端用量，避免回滚本地次数或恢复过时的任务。示例账号退出后会回收其模型和封面，正式模式仍会清理过期预览。
 
 ## 梅间小影
 
@@ -84,6 +173,14 @@ python3.14 -m venv .venv
 模型只接收文字。聊天会带上当前消息和最多前四轮对话，润色会带上当前草稿和文风指令。模型接口超时、本机服务中断或未返回有效结果时，两项功能都退回内置规则，不会转发到其他模型。`GET /chat` 的 `provider` 表示当前配置，每次实际回复的 `source` 会标出「本机 Qwen」「DeepSeek」「本地陪伴」或「本地润色」。
 
 ## 自动测试
+
+在 `backend` 目录用隔离数据库和回环端口复测[双人画像与练习](tests/test_frames.py)、原账号、花园、计分和回放。
+
+```sh
+PYTHONPATH=tests .venv/bin/python -m unittest -v test_api test_garden test_growth test_history test_frames
+```
+
+运行完整回归时，先按上面的指尖开梅说明设置媒体环境。
 
 ```sh
 MEIJIAN_LOCAL_AI=0 .venv/bin/python -m unittest discover -s tests -v

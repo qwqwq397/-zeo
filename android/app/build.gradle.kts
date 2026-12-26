@@ -14,8 +14,8 @@ android {
         applicationId = "com.example.iloveyou.meijian"
         minSdk = 24
         targetSdk = 37
-        versionCode = 11
-        versionName = "1.1.0"
+        versionCode = 13
+        versionName = "1.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -36,7 +36,6 @@ android {
         }
         create("beta") {
             applicationIdSuffix = ".beta"
-            versionNameSuffix = "-beta.1"
             isDebuggable = false
             matchingFallbacks += listOf("release")
             ndk { abiFilters += "arm64-v8a" }

@@ -1,0 +1,41 @@
+[Unit]
+Description=Meijian opt-in TokenHub processor for one beta account
+After=meijian-beta.service network-online.target
+Requires=meijian-beta.service
+PartOf=meijian-beta.service
+Wants=network-online.target
+ConditionPathExists=/etc/meijian-media/tokenhub.json
+
+[Service]
+User=meijian-media
+Group=meijian-media
+WorkingDirectory=/opt/meijian-media/beta-current
+Environment=ILOVEYOU_ENV=beta
+Environment=ILOVEYOU_DB=/var/lib/meijian-media/beta/garden.sqlite3
+Environment=MEIJIAN_MIN_FREE_BYTES=4294967296
+LoadCredential=tokenhub.json:/etc/meijian-media/tokenhub.json
+ExecStart=/opt/meijian-media/api-venv/bin/python -B -m app.modules.portraits --systemd
+UMask=0077
+ProtectSystem=strict
+ReadWritePaths=/var/lib/meijian-media/beta
+ReadOnlyPaths=/var/lib/meijian-media/beta/garden.sqlite3.media
+InaccessiblePaths=-/var/lib/meijian-media/development
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LimitCORE=0
+MemoryMax=1G
+CPUQuota=150%
+TasksMax=32
+TimeoutStopSec=95
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

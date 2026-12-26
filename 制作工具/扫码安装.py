@@ -11,8 +11,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 DELIVERY = Path(__file__).resolve().parents[1] / "交付"
-APK = DELIVERY / "梅间-1.1.0-beta.1.apk"
-NAME = "meijian-1.1.0-beta.1.apk"
+APK = DELIVERY / "梅间-1.2.0.apk"
+NAME = "meijian-1.2.0.apk"
 TTL = 30 * 60
 PRIVATE = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
 

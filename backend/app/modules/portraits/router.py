@@ -1,4 +1,4 @@
-"""Authenticated, relationship-scoped archive. No third-party endpoint is configured."""
+"""Authenticated, relationship-scoped archive. Only a separate worker can send photos."""
 
 from datetime import date
 from typing import Annotated, Literal
@@ -13,8 +13,8 @@ from app.db.garden import Media, Moment
 from app.modules.auth.router import CurrentSession, Database, resume_change
 from app.modules.media.router import MEDIA_DIR
 from app.modules.portraits.archive import (
-    MAX_GLB, PENDING, READABLE, Take, can_sample, expired, forget, path_for, revoke_moment,
-    source, unlink_files,
+    CONSENT, MAX_GLB, PENDING, READABLE, CloudJob, Take, can_sample, expired, forget,
+    path_for, remaining, revoke_moment, source, unlink_files,
 )
 from app.modules.relationships.router import owned
 
@@ -47,6 +47,7 @@ class Selection(BaseModel):
     client_id: UUID
     captured_on: str = Field(pattern=r"^(?:[0-9]{4}(?:-[0-9]{2}-[0-9]{2})?)?$")
     frame: Frame
+    consent: Literal[CONSENT] | None = None
 
     @field_validator("captured_on")
     @classmethod
@@ -64,6 +65,7 @@ def describe(take: Take) -> dict:
         "created_at": timestamp(take.created_at),
         "generated_at": timestamp(take.generated_at) if take.generated_at else None,
         "error": take.error,
+        "phase": take.cloud.phase if take.cloud else "",
     }
 
 
@@ -85,6 +87,7 @@ def timeline(rid: Relation, response: Response, db: Database, session: CurrentSe
     uid = session.user_id
     person = owned(db, uid, rid)
     sandbox = can_sample(db, uid)
+    capacity = None if sandbox else remaining(db, uid)
     response.headers.update(NO_CACHE)
     rows = db.execute(
         select(Take, Media.filename)
@@ -97,7 +100,9 @@ def timeline(rid: Relation, response: Response, db: Database, session: CurrentSe
         .order_by(Take.captured_on.desc(), Take.created_at.desc(), Take.id.desc())
     )
     return {
-        "name": person.display_name, "mode": "sample" if sandbox else "disabled",
+        "name": person.display_name,
+        "mode": "sample" if sandbox else "hunyuan" if capacity is not None else "disabled",
+        "remaining": capacity or 0,
         "items": [describe(take) for take, filename in rows if (MEDIA_DIR / filename).is_file()],
     }
 
@@ -107,28 +112,45 @@ def start(rid: Relation, data: Selection, db: Database, session: CurrentSession)
     resume_change(db, session)
     uid = session.user_id
     owned(db, uid, rid)
-    # This gate stays closed even if a caller forges the Android debug flag.
-    if not can_sample(db, uid):
-        raise HTTPException(503, "三维生成暂未开通，照片不会外发")
+    sandbox = can_sample(db, uid)
     if not source(db, rid, data.moment_id, data.media_id, uid):
         raise unavailable()
     prior = db.scalar(select(Take).where(Take.relationship_id == rid,
                                          Take.client_id == str(data.client_id)))
     if prior:
-        if (prior.state == "discarded" or prior.moment_id != data.moment_id
+        if (prior.state == "discarded" or prior.sample != sandbox
+                or data.consent != (prior.cloud.consent if prior.cloud else None)
+                or prior.moment_id != data.moment_id
                 or prior.media_id != data.media_id or prior.captured_on != data.captured_on
                 or prior.frame != data.frame.model_dump()):
             raise HTTPException(409, "这次操作已变更，请刷新档案")
         return describe(prior)
+    if sandbox:
+        if data.consent is not None:
+            raise HTTPException(409, "示例花园只能体验陶俑，请刷新档案")
+    else:
+        # Resolve retries before checking capacity: a lost 202 may be the last slot.
+        capacity = remaining(db, uid)
+        if capacity is None:
+            raise HTTPException(503, "三维生成暂未开通，照片不会外发")
+        if data.consent != CONSENT:
+            raise HTTPException(422, "请先确认本次照片外发和生成费用")
+        if db.scalar(select(Take.id).where(Take.sample.is_(False),
+                                            Take.state.in_(("queued", "processing")))):
+            raise HTTPException(409, "还有一份立体回忆正在生成，请稍后再试")
+        if capacity < 1:
+            raise HTTPException(429, "本服务的生成次数已用完，照片未外发")
     pending = select(Take.id).where(Take.moment_id == data.moment_id, Take.state.in_(PENDING))
     if db.scalar(pending):
-        raise HTTPException(409, "这张照片还有一次未结束的体验，请刷新后继续")
+        raise HTTPException(409, "这张照片还有未结束的任务，请刷新后继续")
     if db.scalar(select(Take.id).where(Take.relationship_id == rid,
                                         Take.state.in_(("queued", "processing")))):
         raise HTTPException(409, "当前人物还有一个任务正在准备，请稍后再试")
     take = Take(relationship_id=rid, moment_id=data.moment_id, media_id=data.media_id,
                 captured_on=data.captured_on, client_id=str(data.client_id),
-                frame=data.frame.model_dump(), sample=True)
+                frame=data.frame.model_dump(), sample=sandbox)
+    if not sandbox:
+        take.cloud = CloudJob(consent=CONSENT)
     db.add(take)
     db.commit()
     return describe(take)

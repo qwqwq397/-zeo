@@ -22,6 +22,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.iloveyou.ui.theme.*
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
@@ -54,7 +55,11 @@ internal fun PortraitTimeline(book: PortraitBook) {
                     color = Quiet, fontSize = 15.sp, lineHeight = 24.sp)
                 Button(onClick = { book.choose() }, enabled = !book.busy,
                     colors = ButtonDefaults.buttonColors(containerColor = Pine)) {
-                    Text(if (book.sample) "选择照片体验" else "预览照片构图")
+                    Text(when {
+                        book.sample -> "选择照片体验"
+                        book.canStart -> "选照片制作"
+                        else -> "预览照片构图"
+                    })
                 }
             }
         } else {
@@ -66,7 +71,7 @@ internal fun PortraitTimeline(book: PortraitBook) {
                 TextButton(enabled = !book.busy, onClick = { original = current.mid }) {
                     Text("回看原帖", color = Pine)
                 }
-                if (book.sample) TextButton(enabled = !book.busy, onClick = {
+                if (book.canStart) TextButton(enabled = !book.busy, onClick = {
                     book.run(scope) { book.edit(current.mid) }
                 }) { Text("重新制作", color = Pine) }
                 IconButton(enabled = !book.busy, onClick = { remove = current }) {
@@ -74,13 +79,12 @@ internal fun PortraitTimeline(book: PortraitBook) {
                 }
             }
         }
-        if (book.sample) {
-            PortraitNote("这里只保存示例花园的体验记录，退出示例账号后无法找回。原帖照片不会交给第三方。")
-        } else PortraitNote("三维生成暂未开通。已有档案仍可查看，原照与 3D 景深可从点滴中打开。")
+        PortraitAvailability(book)
     }
     remove?.let { item ->
         AlertDialog(onDismissRequest = { remove = null }, title = { Text("删除这份立体回忆？") },
-            text = { Text("将移除模型、封面和这张照片正在准备的预览。原帖和原照会保留。") },
+            text = { Text("将从梅间移除模型、封面和这张照片正在准备的预览。原帖和原照会保留。" +
+                if (item.sample) "" else "删除无法撤回已向腾讯云提交的照片或已产生的费用。") },
             confirmButton = { TextButton(onClick = {
                 remove = null
                 book.run(scope) { book.forget(item) }
@@ -145,8 +149,7 @@ private fun Filmstrip(book: PortraitBook, records: List<PortraitTake>, current: 
 }
 
 @Composable
-internal fun PortraitTask(book: PortraitBook, item: PortraitTake) {
-    val scope = rememberCoroutineScope()
+internal fun PortraitTask(book: PortraitBook, item: PortraitTake, scope: CoroutineScope) {
     var decision by remember(item.id) { mutableStateOf("") }
     var rendered by remember(item.id) { mutableStateOf(false) }
     val replacement = book.saved.any { it.mid == item.mid }
@@ -157,7 +160,8 @@ internal fun PortraitTask(book: PortraitBook, item: PortraitTake) {
             item.waiting -> {
                 Text(item.progress, color = Pine, fontWeight = FontWeight.Medium)
                 LinearProgressIndicator(Modifier.fillMaxWidth(), color = Pine)
-                PortraitNote("可以先回到日常点滴，再从这张照片或时间轴继续查看。")
+                PortraitNote(if (item.phase == "uncertain") "请先核实腾讯云是否已受理，避免再次生成时重复扣费。"
+                    else "可以先回到日常点滴，再从这张照片或时间轴继续查看。")
             }
             item.state == "preview" -> {
                 PortraitCompare(book, item) { rendered = true }
@@ -176,14 +180,18 @@ internal fun PortraitTask(book: PortraitBook, item: PortraitTake) {
             }
             else -> {
                 Text(item.progress, color = Rose, fontSize = 19.sp)
-                Text(item.error.ifBlank { "可以回到照片重新选择构图。" }, color = Quiet)
+                if (item.error.isNotBlank()) Text(item.error, color = Quiet)
+                if (!item.sample && item.phase == "uncertain") {
+                    PortraitNote("腾讯云可能已经扣费。请先核实任务记录，重新生成会再次提交。")
+                } else if (!book.canStart) PortraitAvailability(book)
+                else if (item.error.isBlank()) Text("可以回到照片重新选择构图。", color = Quiet)
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             TextButton(enabled = !book.busy, onClick = { decision = "discard" }) {
-                Text(if (item.waiting) "取消任务" else "放弃本次", color = Rose)
+                Text(if (item.waiting && item.sample) "取消任务" else "放弃本次", color = Rose)
             }
-            if (!item.waiting) TextButton(enabled = !book.busy,
+            if (!item.waiting && book.canStart && item.phase != "uncertain") TextButton(enabled = !book.busy,
                 onClick = { decision = "edit" }) { Text("重新构图", color = Pine) }
         }
     }
@@ -193,7 +201,8 @@ internal fun PortraitTask(book: PortraitBook, item: PortraitTake) {
         AlertDialog(onDismissRequest = { decision = "" },
             title = { Text(if (save) "替换这一天的收藏？" else "放弃本次制作？") },
             text = { Text(if (save) "原模型和封面会被替换，点滴中的照片会保留。"
-                else "本次预览将被清除，原帖和之前已保存的档案不受影响。") },
+                else "梅间会清除本次预览，原帖和之前已保存的档案不受影响。" +
+                    if (item.sample) "" else "无法撤回已提交给腾讯云的照片或已产生的费用。") },
             confirmButton = { TextButton(onClick = {
                 decision = ""
                 book.run(scope) {

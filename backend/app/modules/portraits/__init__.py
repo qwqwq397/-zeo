@@ -1,1 +1,1 @@
-"""Private 3D memories. Only the isolated example garden has a generator."""
+"""Private 3D memories. Local examples and opt-in cloud jobs are isolated."""

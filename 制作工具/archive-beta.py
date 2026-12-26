@@ -5,6 +5,7 @@ from zipfile import ZipFile,ZIP_DEFLATED
 import sys
 
 base = Path(__file__).resolve().parents[1]
+version = "1.2.0"
 dest = Path(sys.argv[1]).resolve()
 dest.mkdir(exist_ok=True, parents=True)
 sources = [
@@ -13,7 +14,10 @@ sources = [
     "android/app/build.gradle.kts", "android/build.gradle.kts", "android/gradlew", "android/gradlew.bat",
     "android/gradle", "android/gradle.properties", "android/settings.gradle.kts",
     "backend/app", "backend/deploy", "backend/requirements.txt", "backend/demo.jpg",
-    "backend/demo-hand.mp4", "backend/tests", "产品说明-1.1内测.md",
+    "backend/demo-hand.mp4", "backend/tests", "产品说明-1.2内测.md",
+    "三维时光档案/README.md", "三维时光档案/开发步骤与提示词.md",
+    "三维时光档案/摄影测量备选方案.md", "日常点滴开发步骤与提示词.md",
+    "本机启动.py", "启动混元立体回忆.command", "启动梅间.command", "停止梅间.command",
     "扫码安装梅间.command", "用数据线安装梅间.command", "制作工具/usb_install.py",
     "制作工具/扫码安装.py", "制作工具/sign-beta.sh", "制作工具/archive-beta.py", "制作工具/test_share.py",
 ]
@@ -38,9 +42,10 @@ with ZipFile(archive,"w",compression=ZIP_DEFLATED) as z:
 with ZipFile(archive) as z:
     assert z.testzip() is None
     print(len(z.namelist()),"entries verified")
-apk=base/"交付/梅间-1.1.0-beta.1.apk"
+apk=base/f"交付/梅间-{version}.apk"
 assert sha256(apk.read_bytes()).hexdigest()==Path(str(apk)+".sha256").read_text().split()[0]
-(dest/"meijian-1.1.0-beta.1.apk").write_bytes(apk.read_bytes())
-(dest/"product.md").write_bytes((base/"产品说明-1.1内测.md").read_bytes())
+binary=dest/f"meijian-{version}.apk"
+binary.write_bytes(apk.read_bytes())
+(dest/"product.md").write_bytes((base/"产品说明-1.2内测.md").read_bytes())
 (dest/"SHA256SUMS").write_text("".join(f"{sha256(f.read_bytes()).hexdigest()}  {f.name}\n"
-    for f in [archive, dest/"meijian-1.1.0-beta.1.apk",dest/"product.md"]))
+    for f in [archive, binary, dest/"product.md"]))

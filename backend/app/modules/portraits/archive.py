@@ -4,8 +4,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
-from sqlalchemy import JSON, ForeignKey, Index, UniqueConstraint, select, text
-from sqlalchemy.orm import Mapped, Session, mapped_column
+from sqlalchemy import JSON, ForeignKey, Index, UniqueConstraint, func, select, text
+from sqlalchemy.orm import Mapped, Session, mapped_column, relationship
 
 from app.db.database import Base, Relationship, db_path, utc_now
 from app.db.garden import Media, Moment
@@ -17,6 +17,10 @@ PREVIEW_TTL = timedelta(hours=24)
 MAX_GLB = 24 * 1024 * 1024
 PENDING = ("queued", "processing", "preview", "failed", "expired")
 READABLE = ("preview", "saved")
+CONSENT = "hy-3d-3.6-flash-v1"
+LEASE_TTL = timedelta(seconds=90)
+QUEUE_TTL = timedelta(minutes=5)
+REMOTE_TTL = timedelta(hours=23)  # Tencent job IDs and result links expire after 24 h.
 
 
 class SampleGarden(Base):
@@ -24,6 +28,27 @@ class SampleGarden(Base):
 
     __tablename__ = "portrait_sample_gardens"
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
+
+
+class Generator(Base):
+    """One optional, separately running worker per DB. No credential in the API."""
+
+    __tablename__ = "portrait_generator"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    max_attempts: Mapped[int]
+    heartbeat: Mapped[datetime]
+
+
+class CloudJob(Base):
+    """One-way submission ledger. An attempt is charged locally before network I/O."""
+
+    __tablename__ = "portrait_cloud_jobs"
+    take_id: Mapped[str] = mapped_column(ForeignKey("portrait_takes.id"), primary_key=True)
+    consent: Mapped[str]
+    phase: Mapped[str] = mapped_column(default="queued")
+    submitted_at: Mapped[datetime | None]
+    remote_id: Mapped[str | None]
 
 
 class Take(Base):
@@ -48,6 +73,26 @@ class Take(Base):
     created_at: Mapped[datetime] = mapped_column(default=utc_now)
     generated_at: Mapped[datetime | None]
     error: Mapped[str] = mapped_column(default="")
+    cloud: Mapped[CloudJob | None] = relationship(lazy="joined")
+
+
+def used_attempts(db: Session) -> int:
+    # Discarding a submission, failure, or losing its reply must not restore budget.
+    return db.scalar(select(func.count()).select_from(CloudJob)
+                     .where(CloudJob.submitted_at.is_not(None))) or 0
+
+
+def remaining(db: Session, uid: int) -> int | None:
+    # Called inside the same write transaction as start(). Only one job may queue.
+    worker = db.get(Generator, 1)
+    if (not worker or worker.user_id != uid or worker.heartbeat + LEASE_TTL <= utc_now()
+            or db.get(SampleGarden, uid) is not None):
+        return None
+    reserved = db.scalar(select(func.count()).select_from(CloudJob)
+                         .join(Take, Take.id == CloudJob.take_id)
+                         .where(CloudJob.submitted_at.is_(None),
+                                Take.state.in_(("queued", "processing"))))
+    return max(0, worker.max_attempts - used_attempts(db) - (reserved or 0))
 
 
 def can_sample(db: Session, uid: int) -> bool:
@@ -77,6 +122,9 @@ def forget(take: Take) -> list[Path]:
     take.captured_on = take.error = ""
     take.frame = {}
     take.generated_at = None
+    if take.cloud:
+        take.cloud.remote_id = None
+        take.cloud.phase = "discarded"
     return [path_for(take, ".glb"), path_for(take, ".jpg")]
 
 

@@ -11,7 +11,7 @@ find "$release" -type d -exec chmod 750 {} +
 find "$release" -type f -exec chmod 640 {} +
 install -d -o meijian-media -g meijian-media -m 700 /var/lib/meijian-media/beta{,/tmp,/.mpl}
 install -m 640 -g meijian-media deploy/beta.env /etc/meijian-media/beta.env
-install -m 644 deploy/meijian-{beta,gateway}.service /etc/systemd/system/
+install -m 644 deploy/meijian-{beta,gateway,portraits}.service /etc/systemd/system/
 install -d -m 755 /opt/meijian-gateway
 install -m 755 /opt/meijian-media/beta-proxy/dist/usr/sbin/nginx /opt/meijian-gateway/nginx
 install -m 644 deploy/nginx-beta.conf /opt/meijian-gateway/nginx.conf

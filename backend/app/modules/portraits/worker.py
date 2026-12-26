@@ -1,16 +1,13 @@
-"""Local example producer. No external client or inference credentials here."""
+"""Archive maintenance, shared rendering and isolated offline examples."""
 
 import fcntl
-import json
 import logging
-import struct
 from contextlib import contextmanager
-from datetime import timedelta
 from io import BytesIO
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import Event, Thread
-from time import monotonic
+from time import monotonic, time
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -18,21 +15,29 @@ from sqlalchemy.orm import Session
 from app.db.database import LoginSession, Relationship, begin_change, engine, utc_now
 from app.environment import DEMO_ENABLED
 from app.modules.portraits.archive import (
-    MAX_GLB, PREVIEW_TTL, READABLE, ROOT, Take, can_sample, expired, forget,
+    PENDING, PREVIEW_TTL, QUEUE_TTL, REMOTE_TTL, READABLE, ROOT, Take, can_sample, expired, forget,
     path_for, source, unlink_files,
 )
+from app.modules.portraits.glb import check_model
 
 LOG = logging.getLogger(__name__)
 
 
-def cover(file: Path, frame: dict) -> bytes:
-    """Only the cover uses the selected crop. Strip metadata, including GPS."""
+def crop(file: Path, frame: dict):
+    """Match the EXIF-corrected clockwise frame shown on the phone."""
     from PIL import Image, ImageOps
 
     with Image.open(file) as photo:
         if photo.width * photo.height > 24_000_000:
             raise ValueError("photo too large")
-        pic = ImageOps.exif_transpose(photo).convert("RGB")
+        pic = ImageOps.exif_transpose(photo)
+        # Transparent source pixels must not expose hidden RGB data in the JPEG.
+        if "A" in pic.getbands() or "transparency" in pic.info:
+            layer = pic.convert("RGBA")
+            pic = Image.new("RGB", layer.size, "white")
+            pic.paste(layer, mask=layer.getchannel("A"))
+        else:
+            pic = pic.convert("RGB")
     if frame["rotation"]:
         pic = pic.rotate(-frame["rotation"], expand=True)
     width, height = pic.size
@@ -40,30 +45,17 @@ def cover(file: Path, frame: dict) -> bytes:
     top = min(height - 1, round(height * frame["top"]))
     box = (left, top, max(left + 1, round(width * frame["right"])),
            max(top + 1, round(height * frame["bottom"])))
-    pic = pic.crop(box)
-    pic.thumbnail((384, 384), Image.Resampling.LANCZOS)
+    return pic.crop(box)
+
+
+def jpeg(pic, side: int) -> bytes:
+    from PIL import Image
+
+    pic.thumbnail((side, side), Image.Resampling.LANCZOS)
     pic.info.clear()
     with BytesIO() as out:
         pic.save(out, "JPEG", quality=88)
         return out.getvalue()
-
-
-def check_model(payload: bytes):
-    """Only accept self-contained GLB 2.0 with embedded geometry and images."""
-    if not 28 <= len(payload) <= MAX_GLB:
-        raise ValueError("model size")
-    magic, version, size, count, kind = struct.unpack_from("<4sIII4s", payload)
-    if (magic != b"glTF" or version != 2 or size != len(payload) or kind != b"JSON"
-            or count > 2 * 1024 * 1024 or count % 4 or 28 + count > size):
-        raise ValueError("model header")
-    meta = json.loads(payload[20:20+count])
-    length, tag = struct.unpack_from("<I4s", payload, 20 + count)
-    buffers = meta.get("buffers", [])
-    if (tag != b"BIN\0" or size != 28 + count + length or len(buffers) != 1
-            or "uri" in buffers[0] or not 0 < buffers[0]["byteLength"] <= length
-            or not meta.get("meshes") or not meta.get("scenes")
-            or any("uri" in image or "bufferView" not in image for image in meta.get("images", []))):
-        raise ValueError("model resources")
 
 
 def stage(folder: Path, data: bytes) -> Path:
@@ -128,7 +120,7 @@ def process(stop: Event, key: str, photo: Path, frame: dict):
         # This short pause makes cancellation possible even with a cached example.
         if stop.wait(1.25):
             return
-        thumbnail = cover(photo, frame)
+        thumbnail = jpeg(crop(photo, frame), 384)
         model = sample_glb()  # A fixed original figurine. No photo enters a generator.
         check_model(model)
         for data in (thumbnail, model):
@@ -139,6 +131,40 @@ def process(stop: Event, key: str, photo: Path, frame: dict):
         complete(key, [], "暂时无法准备示例，请换张照片或稍后再试")
     finally:
         unlink_files(files)
+
+
+def collect_models():
+    # A separate process publishes real models. Snapshot filenames BEFORE the DB
+    # query, so files created after it cannot be mistaken for abandoned files.
+    folder = ROOT / "models"
+    candidates = list(folder.iterdir())
+    now = utc_now()
+    with Session(engine) as db:
+        begin_change(db)
+        for take in db.scalars(select(Take).where(
+            Take.sample.is_(False), Take.state.in_(PENDING)
+        )):
+            job = take.cloud
+            if take.state in ("failed", "expired"):
+                if take.created_at + 2 * PREVIEW_TTL < now:
+                    forget(take)
+            elif expired(take):
+                take.state = "expired"
+            elif take.state in ("queued", "processing"):
+                if not job or (not job.submitted_at and take.created_at + QUEUE_TTL <= now):
+                    take.state, take.error = "failed", "等待生成服务超时，照片未发出"
+                elif job.submitted_at and job.submitted_at + REMOTE_TTL <= now:
+                    take.state, take.error = "failed", "超出结果取回期限，请先核对腾讯云用量"
+                    job.remote_id = None
+        db.commit()
+        kept = set(db.scalars(select(Take.id).where(Take.sample.is_(False), Take.state.in_(READABLE))))
+    for file in candidates:
+        try:
+            if ((file.suffix in (".jpg", ".glb") and file.stem not in kept)
+                    or (file.suffix == ".part" and file.stat().st_mtime < time() - 3600)):
+                unlink_files([file])
+        except FileNotFoundError:
+            pass
 
 
 def collect(recover: bool = False):
@@ -182,13 +208,15 @@ def run(stop: Event):
         while not stop.is_set():
             try:
                 if monotonic() >= sweep:
-                    collect(recover=first)
+                    collect_models()
+                    if DEMO_ENABLED:
+                        collect(recover=first)
                     first, sweep = False, monotonic() + 60
-                job = claim()
+                job = claim() if DEMO_ENABLED else None
                 if job:
                     process(stop, *job)
                 else:
-                    stop.wait(.8)
+                    stop.wait(.8 if DEMO_ENABLED else 60)
             except Exception as exc:
                 LOG.warning("Portrait queue paused (%s)", type(exc).__name__)
                 first, sweep = True, 0.0
@@ -197,13 +225,12 @@ def run(stop: Event):
 
 @contextmanager
 def worker():
-    if not DEMO_ENABLED:
-        yield
-        return
     ROOT.mkdir(mode=0o700, exist_ok=True)
-    (ROOT / "samples").mkdir(mode=0o700, exist_ok=True)
+    (ROOT / "models").mkdir(mode=0o700, exist_ok=True)
+    if DEMO_ENABLED:
+        (ROOT / "samples").mkdir(mode=0o700, exist_ok=True)
     stop = Event()
-    thread = Thread(target=run, args=(stop,), name="portrait-examples", daemon=True)
+    thread = Thread(target=run, args=(stop,), name="portrait-archive", daemon=True)
     thread.start()
     try:
         yield

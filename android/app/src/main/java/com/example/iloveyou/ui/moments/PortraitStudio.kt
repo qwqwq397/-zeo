@@ -5,6 +5,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -17,6 +18,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -32,6 +34,7 @@ import com.example.iloveyou.ui.components.PaperBars
 import com.example.iloveyou.ui.theme.*
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -55,7 +58,9 @@ internal fun PortraitStudio(
         onDispose { lifecycle.removeObserver(observer) }
     }
     fun back() {
-        if (book.page == PortraitPage.Timeline || entry != null || !book.ready) onClose()
+        // A POST may already be in flight. Reopen with a fresh timeline instead
+        // of navigating to a cached collection with an outdated submission limit.
+        if (book.page == PortraitPage.Timeline || entry != null || !book.ready || book.busy) onClose()
         else book.home()
     }
     Dialog(onDismissRequest = { back() }, properties = DialogProperties(
@@ -71,12 +76,19 @@ internal fun PortraitStudio(
 @Composable
 private fun PortraitBody(book: PortraitBook, back: () -> Unit) {
     val scope = rememberCoroutineScope()
-    LaunchedEffect(book) { book.run(this) { book.refresh() } }
+    LaunchedEffect(book) {
+        // A previous screen instance may still be disconnecting an interrupted POST.
+        snapshotFlow { book.busy }.first { !it }
+        book.run(this) { book.refresh() }
+    }
     val waiting = book.entries.firstOrNull { it.waiting }
     LaunchedEffect(waiting?.id, book.busy, book.error) {
         if (waiting != null && !book.busy && book.error == null) {
             try {
                 book.poll(waiting)
+                if (!waiting.sample && book.entries.any { it.id == waiting.id && !it.waiting }) {
+                    book.run(scope) { book.refresh() }
+                }
             } catch (e: Exception) {
                 book.error = e.messageForUser("暂时无法读取进度，可重新读取原任务")
             }
@@ -86,7 +98,7 @@ private fun PortraitBody(book: PortraitBook, back: () -> Unit) {
         PortraitPage.Timeline -> "三维时光档案"
         PortraitPage.Choose -> "选择照片点滴"
         PortraitPage.Compose -> "立体回忆"
-        PortraitPage.Task -> "预览立体回忆"
+        PortraitPage.Task -> if (book.task?.state == "preview") "预览立体回忆" else "立体回忆"
     }
     Column(Modifier.fillMaxSize().safeDrawingPadding()) {
         Row(Modifier.fillMaxWidth().padding(end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -121,7 +133,7 @@ private fun PortraitBody(book: PortraitBook, back: () -> Unit) {
                 PortraitPage.Timeline -> PortraitTimeline(book)
                 PortraitPage.Choose -> PortraitChooser(book)
                 PortraitPage.Compose -> book.source?.let { Composer(book, it) }
-                PortraitPage.Task -> book.task?.let { PortraitTask(book, it) }
+                PortraitPage.Task -> book.task?.let { PortraitTask(book, it, scope) }
             }
         }
     }
@@ -237,7 +249,9 @@ private fun PortraitChooser(book: PortraitBook) {
 @Composable
 private fun Composer(book: PortraitBook, photo: PortraitSource) {
     val scope = rememberCoroutineScope()
-    var confirm by remember { mutableStateOf(false) }
+    var confirm by remember(photo, book.frame, book.day, book.sample, book.remaining) {
+        mutableStateOf(false)
+    }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -247,33 +261,79 @@ private fun Composer(book: PortraitBook, photo: PortraitSource) {
         PortraitPhoto(book, photo.media, 1600, Modifier.fillMaxWidth().height(300.dp)) { bitmap ->
             PortraitFraming(bitmap, book.frame, { if (!book.busy) book.reframe(it) },
                 book.day, { if (!book.busy) book.date(it) })
-            if (book.sample) {
-                PortraitNote("示例花园只演示操作。构图用作本次封面，三维小陶俑与照片无关，不会调用 AI 或扣费。")
+            PortraitAvailability(book, composing = true)
+            val waiting = book.entries.firstOrNull { it.waiting }
+            if (waiting != null) TextButton(onClick = { book.showTask(waiting) }, enabled = !book.busy) {
+                Text("先查看进行中的任务", color = Pine)
+            } else if (book.canStart) {
                 Button(onClick = { confirm = true }, enabled = !book.busy && portraitDateValid(book.day),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Pine)) {
-                    Text("体验示例")
+                    Text(if (book.sample) "体验示例" else "生成立体回忆")
                 }
-            } else PortraitNote("三维生成暂未开通。你可以预览构图，退出后不保存调整，照片不会交给第三方。")
-            if (confirm) AlertDialog(
-                onDismissRequest = { confirm = false },
-                title = { Text("用这幅构图作示例封面？") },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        PortraitCropPreview(bitmap, book.frame, Modifier.fillMaxWidth().height(180.dp)
-                            .clip(RoundedCornerShape(14.dp)).background(Ink))
-                        Text("拍摄时间  " + book.day.ifBlank { "待确认" })
-                        Text("只在示例花园中预览固定陶俑，不会根据照片生成人物。", color = Quiet)
-                    }
-                },
-                confirmButton = { TextButton(onClick = {
+            } else TextButton(enabled = !book.busy, onClick = { book.run(scope) { book.refresh() } }) {
+                Text("刷新生成权限", color = Pine)
+            }
+            if (confirm && book.canStart) {
+                GenerationConfirmation(book, bitmap, dismiss = { confirm = false }) { authorized ->
                     confirm = false
-                    book.run(scope) { book.start() }
-                }) { Text("准备示例", color = Pine) } },
-                dismissButton = { TextButton(onClick = { confirm = false }) { Text("再调整") } }
-            )
+                    book.run(scope) { book.start(authorized) }
+                }
+            }
         }
     }
+}
+
+@Composable
+private fun GenerationConfirmation(
+    book: PortraitBook, bitmap: Bitmap, dismiss: () -> Unit, submit: (Boolean) -> Unit
+) {
+    var authorized by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text(if (book.sample) "用这幅构图作示例封面？" else "发送这幅构图生成模型？") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                PortraitCropPreview(bitmap, book.frame, Modifier.fillMaxWidth().height(150.dp)
+                    .clip(RoundedCornerShape(14.dp)).background(Ink))
+                Text("拍摄时间  " + book.day.ifBlank { "待确认" })
+                if (book.sample) {
+                    Text("只在示例花园中预览固定陶俑，不会根据照片生成人物。", color = Quiet)
+                } else {
+                    Text("梅间只将上方框选的照片发送给腾讯云混元 Hy3D 3.6 Flash。AI 会推测看不到的部分，面容也可能与本人有差异。")
+                    Text("每次预计 25 积分，优先使用免费额度。若已开启后付费，超额约 3 元一次，以腾讯云账单为准。",
+                        color = Pine, fontWeight = FontWeight.Medium)
+                    Text("提交后，取消或删除无法撤回已发送的照片或已产生的费用。数据保留按腾讯云规则处理。",
+                        color = Quiet, fontSize = 13.sp, lineHeight = 20.sp)
+                    Row(Modifier.fillMaxWidth().toggleable(value = authorized, role = Role.Checkbox,
+                        onValueChange = { authorized = it }).padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = authorized, onCheckedChange = null,
+                            colors = CheckboxDefaults.colors(checkedColor = Pine))
+                        Text("我有权使用这张照片，同意本次发送和可能的费用。", Modifier.padding(start = 10.dp))
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = !book.busy && (book.sample || authorized),
+                onClick = { submit(authorized) }) { Text(if (book.sample) "准备示例" else "确认并生成") }
+        },
+        dismissButton = { TextButton(onClick = dismiss) { Text("再调整") } }
+    )
+}
+
+@Composable
+internal fun PortraitAvailability(book: PortraitBook, composing: Boolean = false) {
+    PortraitNote(when {
+        book.sample && composing -> "示例花园只演示操作。构图用作本次封面，三维小陶俑与照片无关，不会调用 AI 或扣费。"
+        book.sample -> "这里只保存示例花园的体验记录，退出示例账号后无法找回。原帖照片不会交给第三方。"
+        !book.hunyuan -> "三维生成暂未开通或当前账号未获授权。可预览构图、查看已有档案，照片不会外发。开通后请刷新。"
+        book.remaining == 0 -> "梅间的生成次数已用完。仍可查看已有档案，保存已生成的预览。"
+        else -> "本服务还可提交 ${book.remaining} 次。腾讯云积分请在控制台查看。" +
+            if (composing) "下一步先核对构图和费用，确认后才会发送照片。" else "回看已保存的模型不消耗次数。"
+    })
 }
 
 @Composable

@@ -144,7 +144,18 @@ fun MomentsScreen(
                         CategoryChip(mood.title, filter == mood.key) { choose(mood.key) }
                     }
                 }
-                if (BuildConfig.BUILD_TYPE == "pai" || BuildConfig.BUILD_TYPE == "beta") {
+                val beta = BuildConfig.BUILD_TYPE == "beta"
+                // The beta supports both video and portraits. New gardens can check access before posting.
+                if (beta || (BuildConfig.BUILD_TYPE != "pai" && moments.isNotEmpty())) {
+                    val tint = if (beta) Pine else Plum
+                    Row(Modifier.clip(CircleShape).background(if (beta) PaleGreen else RoseWash)
+                        .clickable { showingPortraits = true }.padding(horizontal = 11.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.ViewInAr, "三维时光档案", Modifier.size(17.dp), tint = tint)
+                        Text(" 立体", color = tint, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+                if (BuildConfig.BUILD_TYPE == "pai" || beta) {
                     Row(Modifier.clip(CircleShape).background(RoseWash).clickable {
                         val clips = moments.filter { it.optString("media_type") == "video" }
                         when (clips.size) {
@@ -158,11 +169,6 @@ fun MomentsScreen(
                         Text(" 指尖开梅", color = Plum, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                     }
                 } else if (moments.isNotEmpty()) {
-                    Row(Modifier.clip(CircleShape).background(RoseWash).clickable { showingPortraits = true }
-                        .padding(horizontal = 11.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.ViewInAr, "三维时光档案", Modifier.size(17.dp), tint = Plum)
-                        Text(" 立体", color = Plum, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    }
                     Row(Modifier.clip(CircleShape).background(PaleGreen).clickable { makingFilm = true }
                         .padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.Movie, null, Modifier.size(17.dp), tint = Pine)
