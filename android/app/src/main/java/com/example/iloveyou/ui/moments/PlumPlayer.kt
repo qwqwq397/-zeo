@@ -223,14 +223,20 @@ private fun PlumTransport(session: PlumSession, clock: PlumPlayback) {
 private fun PlumOverlay(session: PlumSession, film: PlumManifest, export: PlumExport?) {
     val paint = remember { Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG) }
     val trail = remember(film) { PlumTrail(film) }
+    val starts = remember(session.events) {
+        session.events.filter { it.gesture == "reveal" }.map { it.start }.toSet()
+    }
+    val petals = remember(film, starts) {
+        if (film.version >= 2) PlumPetals(film.copy(pulls = film.pulls.filter { it.start in starts })) else null
+    }
     val targets = remember(session.picks) { session.picks.associateBy { it.id } }
-    val overlay = Modifier.fillMaxSize().pointerInput(session, export, session.picks) {
+    val overlay = Modifier.fillMaxSize().pointerInput(session, export, session.picks, film) {
         awaitEachGesture {
             val down = awaitFirstDown()
-            val time = session.playhead
+            val time = session.playhead.coerceAtMost(film.duration - 1)
             val cards = export?.events ?: session.events
             val index = cards.indexOfFirst {
-                it.hit(time, down.position.x / size.width, down.position.y / size.height)
+                film.hits(it, time, down.position.x / size.width, down.position.y / size.height)
             }
             if (index < 0) return@awaitEachGesture
             val card = cards[index]
@@ -257,17 +263,26 @@ private fun PlumOverlay(session: PlumSession, film: PlumManifest, export: PlumEx
                     event.changes.forEach { it.consume() }
                 }
             } while (event.changes.any { it.pressed })
-            if (!moved && card.active(session.playhead)) session.openDetail(card.target)
+            if (!moved && card in (export?.events ?: session.events)) session.openDetail(card.target)
         }
     }
     Canvas(overlay) {
         if (export != null) return@Canvas
-        val ms = session.playhead
+        val ms = session.playhead.coerceAtMost(film.duration - 1)
         val canvas = drawContext.canvas.nativeCanvas
         val width = size.width
         val height = size.height
         val unit = min(width, height)
         val event = session.events.firstOrNull { it.active(ms) }
+        if (petals != null) {
+            petals.draw(canvas, ms, width, height)
+            if (event != null) {
+                val pick = targets[event.target] ?: return@Canvas
+                canvas.unfold(paint, film.pose(event, ms), event, session.photo(event.target),
+                    pick, width, height, petals)
+            }
+            return@Canvas
+        }
         val intensity = if (event == null) 1f else .58f
         trail.flowers.forEachIndexed { i, tip ->
             val age = (ms - tip.ms) / 900f
@@ -326,21 +341,50 @@ private fun PlumOverlay(session: PlumSession, film: PlumManifest, export: PlumEx
     }
 }
 
-private fun FilmCanvas.paper(paint: Paint, rect: RectF, photo: Bitmap?, pick: PlumPick, opacity: Int) {
+private fun FilmCanvas.unfold(
+    paint: Paint, pose: PlumPose, event: PlumEvent, photo: Bitmap?, pick: PlumPick,
+    width: Float, height: Float, petals: PlumPetals
+) {
+    val w = width * event.w
+    val h = height * event.h
+    if (pose.alpha > .001f) {
+        save()
+        translate(width * pose.cx, height * pose.cy)
+        rotate(pose.angle)
+        scale(pose.scale, pose.scale)
+        if (pose.opened < 1f) {
+            val half = w * pose.opened / 2
+            clipRect(-half, -h / 2, half, h * .54f)
+        }
+        val edge = .025f * min(w, h)
+        paint.color = 0xff321e2a.toInt()
+        paint.alpha = (pose.alpha * 61).roundToInt()
+        drawRoundRect(-w / 2, -h * .485f, w / 2, h * .515f, edge, edge, paint)
+        paper(paint, RectF(-w / 2, -h / 2, w / 2, h / 2), photo, pick,
+            (pose.alpha * 255).roundToInt(), modern = true)
+        restore()
+    }
+    if (pose.seal > .001f) petals.seal(this, width * pose.sealX, height * pose.sealY,
+        min(width, height) * .054f * pose.seal, pose.seal, pick.bud)
+}
+
+private fun FilmCanvas.paper(paint: Paint, rect: RectF, photo: Bitmap?, pick: PlumPick, opacity: Int,
+                             modern: Boolean = false) {
     val side = min(rect.width(), rect.height())
-    val margin = side * .04f
+    val margin = side * (if (modern && photo != null) .025f else .04f)
     paint.color = if (pick.bud) 0xfff7ede2.toInt() else 0xfffffaf0.toInt()
     paint.alpha = opacity
     drawRoundRect(rect, margin, margin, paint)
     val frame = RectF(rect).apply { inset(margin, margin) }
     if (photo != null) {
-        val scale = max(frame.width() / photo.width, frame.height() / photo.height)
+        val scale = if (modern) min(frame.width() / photo.width, frame.height() / photo.height)
+            else max(frame.width() / photo.width, frame.height() / photo.height)
         val w = photo.width * scale / 2
         val h = photo.height * scale / 2
         save()
-        clipPath(Path().apply { addRoundRect(frame, margin, margin, Path.Direction.CW) })
-        drawBitmap(photo, null, RectF(frame.centerX() - w, frame.centerY() - h,
-            frame.centerX() + w, frame.centerY() + h), paint)
+        val dst = RectF(frame.centerX() - w, frame.centerY() - h, frame.centerX() + w, frame.centerY() + h)
+        clipPath(Path().apply { addRoundRect(if (modern) dst else frame, margin, margin, Path.Direction.CW) })
+        drawBitmap(photo, null, dst, paint)
         restore()
     } else {
         paint.color = 0xff552d37.toInt()
@@ -350,17 +394,36 @@ private fun FilmCanvas.paper(paint: Paint, rect: RectF, photo: Bitmap?, pick: Pl
         val width = frame.width() - margin * 2
         var cursor = 0
         var baseline = frame.top + paint.textSize * 1.35f
-        val limit = if (pick.includeRepair) 3 else 5
-        var lines = 0
-        while (cursor < text.length && baseline < frame.bottom - side * .09f && lines < limit) {
+        val repair = pick.includeRepair && !pick.repair.isNullOrBlank()
+        val bottom = if (modern) rect.bottom - side * (if (repair) .31f else .21f)
+            else frame.bottom - side * .09f
+        val limit = if (repair) 3 else 5
+        val rows = ArrayList<Int>(limit)
+        val leading = paint.textSize * 1.32f
+        while (cursor < text.length && baseline + rows.size * leading < bottom && rows.size < limit) {
             var count = paint.breakText(text, cursor, text.length, true, width, null)
             if (count == 0) break
             if (count > 1 && cursor + count < text.length &&
                 text[cursor + count] in "，。！？、,.:;!?：；）》」』】…") count--
-            drawText(text, cursor, cursor + count, frame.left + margin, baseline, paint)
             cursor += count
-            baseline += paint.textSize * 1.32f
-            lines++
+            rows.add(cursor)
+        }
+        if (modern) {
+            baseline = max(baseline, (rect.top + bottom - (rows.size - 1) * leading) / 2 + paint.textSize * .51f)
+        }
+        cursor = 0
+        for (end in rows) {
+            drawText(text, cursor, end, frame.left + margin, baseline, paint)
+            cursor = end
+            baseline += leading
+        }
+        if (modern && !repair) {
+            val base = rect.bottom - .115f * side
+            paint.color = 0xffcaa57a.toInt()
+            paint.alpha = (.62f * opacity).roundToInt()
+            drawRect(rect.left + .09f * side, base, rect.right - .25f * side,
+                base + max(.6f, .006f * side), paint)
+            flower(paint, rect.right - .14f * side, base, .073f * side, -17f, opacity, pick.bud)
         }
     }
     if (pick.includeRepair && !pick.repair.isNullOrBlank()) {
@@ -377,7 +440,7 @@ private fun FilmCanvas.paper(paint: Paint, rect: RectF, photo: Bitmap?, pick: Pl
             text.take(paint.breakText(text, true, width - paint.measureText("…"), null)) + "…"
         drawText(line, rect.left + margin * 2, rect.bottom - side * .137f, paint)
     }
-    flower(paint, rect.right - side * .11f, rect.bottom - side * .11f,
+    if (!modern) flower(paint, rect.right - side * .11f, rect.bottom - side * .11f,
         side * .09f, -18f, opacity, pick.bud)
 }
 

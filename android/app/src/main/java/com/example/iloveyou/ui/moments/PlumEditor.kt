@@ -33,9 +33,10 @@ internal fun ColumnScope.PlumEditor(session: PlumSession, film: PlumManifest, sa
             session.showExport = result
         }
         CategoryChip("原片", session.showOriginal) { mode(true, false) }
-        CategoryChip("互动预览", !session.showOriginal && !preview) { mode(false, false) }
+        CategoryChip(if (session.picks.isEmpty()) "花迹预览" else "互动预览",
+            !session.showOriginal && !preview) { mode(false, false) }
         if (output != null) CategoryChip("成片", preview) { mode(false, true) }
-        if (!preview) {
+        if (!preview && session.picks.isNotEmpty()) {
             IconButton(session::undoEdit, enabled = session.canUndo, modifier = Modifier.size(36.dp)) {
                 Icon(Icons.AutoMirrored.Outlined.Undo, "撤销上次调整")
             }
@@ -53,7 +54,7 @@ internal fun ColumnScope.PlumEditor(session: PlumSession, film: PlumManifest, sa
             }
         } else {
             Column(Modifier.fillMaxSize()) {
-                PlumMovie(session, film, Modifier.fillMaxWidth().weight(1.28f))
+                PlumMovie(session, film, Modifier.fillMaxWidth().weight(if (session.picks.isEmpty() || preview) 2.6f else 1.62f))
                 PlumPanel(session, film, preview, Modifier.fillMaxWidth().weight(1f))
             }
         }
@@ -62,6 +63,9 @@ internal fun ColumnScope.PlumEditor(session: PlumSession, film: PlumManifest, sa
         horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
         if (preview) OutlinedButton({ session.showExport = false; session.playing = false }) {
             Text("继续编辑")
+        } else if (session.events.isEmpty()) OutlinedButton(session::backToPicks,
+            modifier = Modifier.weight(1.1f).heightIn(min = 46.dp)) {
+            Text(if (session.picks.isEmpty()) "选回忆" else "重选片段")
         } else OutlinedButton({ session.playing = false; session.confirmSave = true },
             enabled = session.events.isNotEmpty(), modifier = Modifier.weight(1.1f)
                 .heightIn(min = 46.dp).testTag("plumSaveInteraction"), contentPadding = PaddingValues(5.dp)) {
@@ -88,6 +92,25 @@ private fun PlumPanel(session: PlumSession, film: PlumManifest, preview: Boolean
         derivedStateOf { events.indexOfFirst { it.active(session.playhead) } }
     }
     Column(modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (session.picks.isEmpty()) {
+            val found = film.tips.isNotEmpty()
+            Text(when {
+                preview -> "成片已就绪"
+                session.showOriginal -> "正在看原片"
+                found -> "已识别到指尖轨迹"
+                else -> "这段视频里没有找到清晰的指尖"
+            }, color = Pine, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+            Text(when {
+                preview -> if (found) "成片只包含原片和花迹，没有加入其他点滴。" else "未识别到指尖，成片只保留原片。"
+                session.showOriginal -> "点「花迹预览」查看识别结果。"
+                found -> "梅花会跟着指尖绽放。点「选回忆」可加入照片和文字，再识别拉幕和翻页。"
+                else -> "点「选回忆」重选片段。试着让手腕和指尖完整入镜，在光线充足处慢慢移动食指。"
+            }, color = Quiet, fontSize = 14.sp, lineHeight = 21.sp)
+            if (!preview && film.notice.isNotBlank() && (found || film.notice.contains("手部"))) {
+                Text(film.notice, color = Pine, fontSize = 13.sp)
+            }
+            return@Column
+        }
         if (preview) {
             Text("成片已就绪", fontSize = 18.sp, color = Pine, fontWeight = FontWeight.SemiBold)
             Text("${events.size} 段回忆  ·  ${events.count { it.bud }} 段遗憾  ·  " +
@@ -95,9 +118,25 @@ private fun PlumPanel(session: PlumSession, film: PlumManifest, preview: Boolean
                 color = Quiet, fontSize = 13.sp)
             Text("在梅间点相纸能回到原帖。另存的 MP4 只保留画面和声音，删除原帖也不会收回。", color = Quiet, fontSize = 14.sp)
         } else {
-            if (film.notice.isNotBlank()) Text(film.notice, color = Pine, fontSize = 13.sp, lineHeight = 18.sp)
-            Text(if (session.showOriginal) "正在看原片。选一张相纸切回互动预览。"
-                else "点相纸看原帖 · 拖动定位 · 双指缩放", color = Quiet, fontSize = 13.sp)
+            if (film.notice.isNotBlank() && (film.suggestions.isEmpty() || events.isEmpty())) {
+                Text(film.notice, color = Pine, fontSize = 14.sp, lineHeight = 20.sp,
+                    fontWeight = FontWeight.Medium)
+            }
+            if (events.isEmpty() && film.suggestions.isNotEmpty()) {
+                Text("这次没自动放照片。点下方「＋ 插入」放一张，或采用时间建议。", color = Quiet,
+                    fontSize = 13.sp, lineHeight = 19.sp)
+                OutlinedButton(session::useSuggestions, modifier = Modifier.testTag("plumArrange")) {
+                    Icon(Icons.Outlined.Schedule, null, Modifier.size(16.dp))
+                    Text("  按时间排片 · ${film.suggestions.size} 条")
+                }
+            } else if (events.isNotEmpty()) {
+                Text(when {
+                    session.showOriginal -> "正在看原片。点时间轴上的一张相纸切回预览。"
+                    film.version < 2 -> "点相纸看原帖 · 拖动定位 · 双指缩放"
+                    events.all { it.gesture == "manual" } -> "手动排版 · 拖动相纸定位，双指缩放"
+                    else -> "点相纸或收尾的梅花回看原帖 · 拖动调整落点"
+                }, color = Quiet, fontSize = 13.sp)
+            }
         }
         if (events.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             itemsIndexed(events) { i, event ->
@@ -124,7 +163,9 @@ private fun PlumPanel(session: PlumSession, film: PlumManifest, preview: Boolean
                     Text("${plumTime(event.start)} – ${plumTime(event.end)}", color = Quiet, fontSize = 11.sp)
                 }
             }
-        } else Text("当前没有相纸，可从回忆列添加。", color = Quiet, fontSize = 13.sp)
+        } else if (!preview && film.suggestions.isEmpty()) {
+            Text("当前没有相纸，可从回忆列添加。", color = Quiet, fontSize = 13.sp)
+        }
         val visible = events.getOrNull(inView)
         if (visible != null) {
             val pick = session.picks.firstOrNull { it.id == visible.target }
@@ -180,7 +221,8 @@ private fun PlumAdjust(session: PlumSession, film: PlumManifest, selected: PlumE
                     onValueChange = { range ->
                         val start = range.start.roundToInt().coerceIn(left, selected.end - minDuration)
                         val end = range.endInclusive.roundToInt().coerceIn(start + minDuration, right)
-                        adjust(selected.copy(start = start, end = end))
+                        adjust(selected.copy(start = start, end = end,
+                            gesture = if (film.version >= 2 && start != selected.start) "manual" else selected.gesture))
                     }, onValueChangeFinished = { adjusting = false }, valueRange = left.toFloat()..right.toFloat(),
                     modifier = Modifier.weight(1f).testTag("plumInterval"))
             }
@@ -210,14 +252,16 @@ private fun PlumShelf(session: PlumSession, film: PlumManifest) {
         scope.launch {
             try {
                 session.loadPick(pick.id)
-                if (session.picks.none { it.id == pick.id }) return@launch
+                if (session.manifest !== film || pick !in session.picks) return@launch
+                val ratio = session.photo(pick.id)?.let { it.width.toFloat() / it.height }
                 val events = session.events
                 val index = session.focused
-                if (replace && selected != null && events.getOrNull(index) == selected) {
-                    val updated = selected.copy(target = pick.id, bud = pick.bud)
+                if (replace) {
+                    if (selected == null || events.getOrNull(index) != selected) return@launch
+                    val updated = film.fitPaper(selected.copy(target = pick.id, bud = pick.bud), ratio)
                     session.replace(events.toMutableList().apply { set(index, updated) }, index)
                 } else {
-                    val new = film.insertAt(events, pick, time)
+                    val new = film.insertAt(events, pick, time)?.let { film.fitPaper(it, ratio) }
                     if (new == null) session.message = "片中没有足够空隙。缩短一段展示，或直接替换相纸。"
                     else {
                         val sorted = (events + new).sortedBy { it.start }

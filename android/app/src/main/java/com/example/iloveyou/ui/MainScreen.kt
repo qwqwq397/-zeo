@@ -105,7 +105,8 @@ fun MainScreen(model: SessionViewModel) {
                             MainTab.You -> ProfilePage(model, person.name, person.id, person.kind == "ideal_self",
                                 data.optJSONObject("you") ?: JSONObject())
                             MainTab.Moments -> MomentsScreen(model.gardenApi, person, notes, model::refresh,
-                                writing, { writing = false }, highlight, { highlight = null })
+                                writing, { writing = false }, highlight, { highlight = null },
+                                persistDraft = !model.isDemo && model.canResume)
                             MainTab.Plant -> PlantScreen(person, model.gardenApi, data.getJSONObject("tree"), notes, onWater = {
                                 scope.launch {
                                     val notice = try {

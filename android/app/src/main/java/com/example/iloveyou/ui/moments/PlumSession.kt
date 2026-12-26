@@ -130,7 +130,7 @@ internal class PlumSession(
     suspend fun thumbnail(id: Long, pixels: Int = 160): Bitmap = photoSlots.withPermit {
         val file = File(directory, "photos/$id")
         loadMedia(api, id, file)
-        withContext(Dispatchers.IO) { decodePhoto(file, pixels) }
+        withContext(Dispatchers.IO) { decodeCompletePhoto(file, pixels) }
     }
 
     fun photo(id: Long) = selectedPhotos[id]
@@ -268,17 +268,22 @@ internal class PlumSession(
     }
 
     fun prepare() {
-        if (picks.isEmpty()) return
+        val mode = when {
+            picks.isEmpty() -> "flowers"
+            manual -> "manual"
+            else -> "auto"
+        }
         val body = JSONObject().put("video_moment_id", mid)
             .put("items", JSONArray(picks.map { it.request() }))
-            .put("mode", if (manual) "manual" else "auto")
+            .put("mode", mode)
+            .put("effect_version", 2)
             .put("clip_start_ms", clipStart).put("duration_ms", clipDuration)
         if (lastSelection != body.toString()) {
             forgetJob()
             lastSelection = body.toString()
             requestKey = UUID.randomUUID().toString()
         }
-        runTask("正在准备手中的回忆", ::prepare) {
+        runTask(if (mode == "flowers") "正在寻找指尖轨迹" else "正在准备手中的回忆", ::prepare) {
             if (jobId == null) {
                 createTask("relationships/$rid/gesture-films", body.put("client_id", requestKey))
             }
@@ -429,7 +434,11 @@ internal class PlumSession(
         events = events.filter(keep)
         undo = null
         focused = active?.let { events.indexOf(it).coerceAtLeast(0) } ?: 0
-        manifest = manifest?.let { it.copy(original = it.original.filter(keep)) }
+        manifest = manifest?.let {
+            val originals = it.original.filter(keep)
+            it.copy(original = originals, suggestions = it.suggestions.filter(keep),
+                pulls = it.pulls.filter { p -> originals.any { e -> e.start == p.start } })
+        }
         pendingExport = null
         output?.file?.delete()
         output = null
@@ -520,6 +529,18 @@ internal class PlumSession(
         showExport = false
     }
 
+    fun useSuggestions() {
+        val film = manifest ?: return
+        if (events.isNotEmpty() || film.suggestions.isEmpty()) return
+        runTask("正在按时间排片", ::useSuggestions) {
+            if (applyAvailability(api.plumGet(taskPath() + "/manifest"))) return@runTask
+            for (event in film.suggestions) loadPick(event.target)
+            if (manifest !== film || events.isNotEmpty()) return@runTask
+            replace(film.suggestions, 0)
+            message = "已按时间放入 ${events.size} 条回忆，可拖动调整或撤销。"
+        }
+    }
+
     fun edit(index: Int, event: PlumEvent) {
         if (index in events.indices && events[index].target == event.target) {
             events = events.toMutableList().apply { set(index, event) }
@@ -549,6 +570,7 @@ internal class PlumSession(
 
     fun undoEdit() {
         val previous = undo ?: return
+        rememberEdit()
         events = previous
         undo = null
         select(focused)

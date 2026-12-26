@@ -67,7 +67,9 @@ internal data class PlumTip(val ms: Int, val x: Float, val y: Float)
 
 internal data class PlumManifest(
     val width: Int, val height: Int, val duration: Int, val offset: Int,
-    val original: List<PlumEvent>, val tips: List<PlumTip>, val notice: String
+    val original: List<PlumEvent>, val tips: List<PlumTip>, val notice: String,
+    val version: Int = 1, val pulls: List<PlumPull> = emptyList(),
+    val suggestions: List<PlumEvent> = emptyList()
 ) {
     val aspect: Float get() = width.toFloat() / height
 
@@ -79,7 +81,7 @@ internal data class PlumManifest(
             require(duration > 0 && width > 0 && height > 0)
             val key = if (json.has("original_events")) "original_events" else "events"
             val ids = picks.associateBy { it.id }
-            val events = json.rows(key).map { row ->
+            fun cards(field: String) = json.rows(field).map { row ->
                 val event = with(row) {
                     PlumEvent(getLong("target_moment_id"), getString("style") == "bud",
                         getString("gesture"), getInt("start_ms"), getInt("end_ms"),
@@ -92,7 +94,25 @@ internal data class PlumManifest(
                     event.x + event.w <= 1.0001f && event.y + event.h <= 1.0001f)
                 event
             }.sortedBy { it.start }
-            require(events.zipWithNext().all { (a, b) -> a.end <= b.start })
+            val events = cards(key)
+            val suggestions = if (json.has("suggestions")) cards("suggestions") else emptyList()
+            for (list in listOf(events, suggestions)) {
+                require(list.zipWithNext().all { (a, b) -> a.end <= b.start })
+            }
+            val pulls = if (json.has("pulls")) json.rows("pulls").map { row ->
+                val origin = row.getJSONArray("origin")
+                val raw = row.getJSONArray("progress")
+                val start = row.getInt("start_ms")
+                val path = List(raw.length()) { i ->
+                    val point = raw.getJSONArray(i)
+                    point.getInt(0) to point.getDouble(1).toFloat()
+                }
+                require(path.size in 2..512 && path.first().first == start)
+                require(path.all { it.first in 0..duration && it.second in 0f..1f })
+                require(path.zipWithNext().all { (a, b) -> a.first < b.first })
+                PlumPull(start, origin.getDouble(0).toFloat().coerceIn(0f, 1f),
+                    origin.getDouble(1).toFloat().coerceIn(0f, 1f), path)
+            } else emptyList()
             val tips = json.optJSONArray("tips")?.let { list ->
                 List(list.length()) { i ->
                     val p = list.getJSONArray(i)
@@ -100,9 +120,25 @@ internal data class PlumManifest(
                 }
             }.orEmpty()
             return PlumManifest(width, height, duration, json.optInt("clip_start_ms"),
-                events, tips, json.optString("notice"))
+                events, tips, json.optString("notice"), json.optInt("effect_version", 1), pulls, suggestions)
         }
     }
+}
+
+// A replacement should retain its visual weight, even after repeated portrait/landscape swaps.
+// The server uses physical pixels for aspect ratios, while the timeline uses relative units.
+internal fun PlumManifest.fitPaper(e: PlumEvent, photoAspect: Float?): PlumEvent {
+    if (version < 2) return e
+    val ratio = ((photoAspect ?: 1.35f).coerceIn(.4f, 2.5f) / aspect).coerceIn(.08f, 12.5f)
+    val min = maxOf(.08f, .08f * ratio)
+    val max = minOf(1f, ratio, maxOf(.68f, e.w), maxOf(.62f, e.h) * ratio)
+    val w = kotlin.math.sqrt(e.w * e.h * ratio).coerceIn(min, maxOf(min, max)).coerceAtMost(1f)
+    val h = (w / ratio).coerceIn(.08f, 1f)
+    return e.copy(
+        x = (e.x + (e.w - w) / 2).coerceIn(0f, 1f - w),
+        y = (e.y + (e.h - h) / 2).coerceIn(0f, 1f - h),
+        w = w, h = h
+    )
 }
 
 // Insert only in available time. Prefer a gap touching the playhead. Never move or

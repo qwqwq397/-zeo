@@ -77,6 +77,50 @@ class TimelineTest(HttpTestCase):
         self.call(self.prefix + "/manifest", token=self.token, status=404)
         self.assertFalse(self.db.execute("select id from plum_jobs").fetchall())
 
+    def test_flowers_requires_its_own_video_and_no_other_content(self):
+        self.data.update(effect_version=2, mode="flowers")
+        self.call(self.path_api, self.data, self.token, 422)
+        self.data["items"] = []
+        for bad in [dict(mode="auto"), dict(mode="manual"), dict(effect_version=3),
+                    dict(video_moment_id=self.photo)]:
+            self.call(self.path_api, dict(self.data, **bad), self.token, 422)
+        self.call(self.other_api, self.data, self.token, 404)
+        self.start_job()
+        another = self.call("demo", {})["token"]
+        self.call(self.prefix, token=another, status=404)
+        self.call(f"moments/{self.video}/delete", {}, self.token)
+        self.call(self.prefix, token=self.token, status=404)
+
+    @unittest.skipUnless(os.getenv("PLUM_PYTHON"), "media environment optional")
+    def test_empty_film_exports_and_suggestions_stay_opt_in(self):
+        self.data.update(effect_version=2, mode="auto")
+        self.start_job()
+        self.wait_for("ready")
+        plan = self.call(self.prefix + "/manifest", token=self.token)
+        self.assertEqual((plan["effect_version"], plan["events"], plan["pulls"]), (2, [], []))
+        self.assertTrue(plan["suggestions"])
+        self.assertNotIn("luma", plan)
+        card = plan["suggestions"][0]
+        self.call(self.prefix + "/save", dict(events=[card]), self.token)
+        base = f"relationships/{self.rid}/moments/{self.video}/plum"
+        opened = self.call(base + "/open", {}, self.token)["manifest"]
+        self.assertNotIn("suggestions", opened)
+        self.assertEqual(opened["available_ids"], [self.photo])
+        self.call(f"moments/{self.photo}/delete", {}, self.token)
+        self.assertEqual(self.call(self.prefix + "/manifest", token=self.token)["suggestions"], [])
+        self.delete_job()
+        self.data.update(items=[], mode="flowers", client_id="only")
+        self.start_job()
+        self.wait_for("ready")
+        plan = self.call(self.prefix + "/manifest", token=self.token)
+        for key in ("events", "available_ids", "suggestions"):
+            self.assertEqual(plan[key], [])
+        self.call(self.prefix + "/exports", dict(events=[card]), self.token, 422)
+        self.call(self.prefix + "/exports", dict(events=[]), self.token, 202)
+        self.wait_for("done")
+        self.call(f"moments/{self.video}/delete", {}, self.token)
+        self.call(self.prefix + "/video", token=self.token, status=404)
+
     @unittest.skipUnless(os.getenv("PLUM_PYTHON"), "media environment optional")
     def test_editor_export_retry_and_retirement(self):
         self.start_job()

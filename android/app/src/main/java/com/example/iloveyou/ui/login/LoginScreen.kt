@@ -149,7 +149,17 @@ private fun CheckingAccount(model: SessionViewModel, motion: Boolean) {
             Notice(error)
             Button(onClick = model::verify) { Text(stringResource(R.string.retry)) }
         }
-        TextButton(onClick = model::logout) { Text(stringResource(R.string.logout)) }
+        if (error != null) {
+            var confirm by remember { mutableStateOf(false) }
+            TextButton(onClick = { confirm = true }) { Text(stringResource(R.string.logout)) }
+            if (confirm) AlertDialog(
+                onDismissRequest = { confirm = false },
+                title = { Text("退出当前账号？") },
+                text = { Text("会清除这台手机上的登录信息和未发送的文字草稿。已发布的内容仍在账号里。") },
+                confirmButton = { TextButton(onClick = model::logout) { Text("确认退出") } },
+                dismissButton = { TextButton({ confirm = false }) { Text("取消") } }
+            )
+        }
     }
 }
 
@@ -199,7 +209,7 @@ private fun CredentialsForm(register: Boolean, model: SessionViewModel) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Outlined.Lock, null, Modifier.size(17.dp), tint = Pine)
                 Spacer(Modifier.width(8.dp))
-                Text("内容会保存到服务器，请勿上传敏感信息。", color = Pine, fontSize = 13.sp, lineHeight = 20.sp)
+                Text("这台手机会记住登录状态。内容会同步到服务器，请勿上传敏感信息。", color = Pine, fontSize = 13.sp, lineHeight = 20.sp)
             }
         }
         OutlinedTextField(

@@ -107,6 +107,17 @@ class Exchange(Base):
     source: Mapped[str]
 
 
+class ChatDetails(Base):
+    """Optional metadata for new turns. Existing exchanges need no migration."""
+    __tablename__ = "chat_details"
+    exchange_id: Mapped[int] = mapped_column(
+        ForeignKey("exchanges.id", ondelete="CASCADE"), primary_key=True
+    )
+    relationship_id: Mapped[int | None] = mapped_column(index=True)
+    in_context: Mapped[bool]
+    extra: Mapped[dict[str, Any]] = mapped_column(JSON)
+
+
 class ChatRevision(Base):
     """Clearing a chat also invalidates replies currently being generated."""
     __tablename__ = "chat_revisions"

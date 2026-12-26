@@ -15,7 +15,8 @@ PORT = 18766 if ISOLATED else 8765
 ADB = ["adb", "-s", os.environ.get("ANDROID_SERIAL", "emulator-5554")]
 TESTS = ["registerAndRotate", "relaunchAndRetry", "drawerAndAccounts", "secondAccountOfflineExit",
          "changeAccountWithoutRestart", "portraitAndChatSurviveSwitch",
-         "writePolishResolveAndWater", "coTendWithAnotherUser", "inviteAndRevoke"]
+         "writePolishResolveAndWater", "coTendWithAnotherUser", "inviteAndRevoke",
+         "prepareColdStart", "resumeColdStart"]
 
 
 def run(path):
@@ -53,6 +54,18 @@ def run(path):
         for test in (sys.argv[1:] or TESTS):
             subprocess.run(ADB + ["shell", "am", "force-stop", PACKAGE], check=True)
             case = test if "#" in test else f"AccountFlowTest#{test}"
+            if case == "AccountFlowTest#resumeColdStart":
+                # Preserve app data, but remove its old process and make the first /me fail offline.
+                # Expire just the short access credential, leaving the refresh grant valid.
+                stop()
+                with sqlite3.connect(path) as db:
+                    expired = db.execute("""
+                        UPDATE session_refresh SET access_expires_at='2000-01-01 00:00:00'
+                        WHERE session_id IN (SELECT s.id FROM sessions s JOIN users u ON u.id=s.user_id
+                                             WHERE u.username='小杏' AND s.revoked_at IS NULL)
+                    """)
+                    assert expired.rowcount == 1, "run prepareColdStart before resumeColdStart"
+                refresh_before = log.read_text().count("POST /api/v1/auth/refresh ")
             cmd = ADB + ["shell", "am", "instrument", "-w", "-r", "-e", "live", "true",
                          "-e", "capture", "true", "-e", "class", f"com.example.iloveyou.{case}",
                          f"{PACKAGE}.test/androidx.test.runner.AndroidJUnitRunner"]
@@ -66,7 +79,8 @@ def run(path):
                         print(step, flush=True)
                         if step in ("welcome", "drawer", "plant", "secondAccount", "quiz-candidate", "duo",
                                     "outfit-preview", "ideal-duo", "tag-story", "practice", "practice-done",
-                                    "photo-looks", "me", "empty-pair", "interest", "duo-mixed"):
+                                    "photo-looks", "me", "empty-pair", "interest", "duo-mixed",
+                                    "ab-compare", "ab-curve", "ab-motif", "ab-fit", "ab-pose", "ab-pair"):
                             if "#" in test:
                                 time.sleep(.32)  # Wait for the Android window transition.
                             folder = Path("../android/app/build/reports/account")
@@ -76,6 +90,19 @@ def run(path):
                         if step == "expire":
                             with sqlite3.connect(path) as db:
                                 db.execute("UPDATE sessions SET expires_at='2000-01-01 00:00:00'")
+                        if step == "restored-and-published-once":
+                            assert log.read_text().count("POST /api/v1/auth/refresh ") - refresh_before == 1
+                            with sqlite3.connect(path) as db:
+                                notes = db.execute("""
+                                    SELECT m.kind, m.text FROM moments m
+                                    JOIN relationships r ON m.relationship_id=r.id
+                                    JOIN users u ON u.id=r.owner_id WHERE u.username='小杏'
+                                """).fetchall()
+                                assert notes == [("conflict", "刚才没有说完\n\n我希望明天再聊一会儿")]
+                                assert db.execute("""
+                                    SELECT count(*) FROM exchanges e JOIN users u ON e.user_id=u.id
+                                    WHERE u.username='小杏'
+                                """).fetchone() == (0,)
                         if step == "exited":
                             state = subprocess.check_output(ADB + ["shell", "dumpsys", "activity",
                                                                    "activities"], text=True)

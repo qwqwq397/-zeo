@@ -1,0 +1,41 @@
+[Unit]
+Description=Meijian Qwen3 4B CPU inference (loopback only)
+After=network.target
+StartLimitIntervalSec=120
+StartLimitBurst=3
+
+[Service]
+DynamicUser=yes
+WorkingDirectory=/opt/meijian-qwen/llama-b13368
+ExecStart=/opt/meijian-qwen/llama-b13368/llama-server \
+    --model /opt/meijian-qwen/Qwen3-4B-Q4_K_M.gguf --alias meijian-qwen \
+    --host 127.0.0.1 --port 18768 --offline --no-webui --no-slots --no-agent \
+    --cors-origins localhost --no-cors-credentials --no-chat-input-special \
+    --threads 3 --threads-batch 3 --parallel 1 --ctx-size 4096 --batch-size 256 --ubatch-size 128 \
+    --cache-ram 0 --no-cache-prompt --reasoning off --log-disable
+Restart=on-failure
+RestartSec=8
+CPUQuota=280%
+CPUWeight=35
+Nice=8
+TasksMax=64
+MemoryMax=3400M
+OOMScoreAdjust=500
+LimitCORE=0
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
+InaccessiblePaths=-/var/lib/meijian-media -/etc/meijian-media -/opt/meijian-media
+
+[Install]
+WantedBy=multi-user.target

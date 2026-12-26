@@ -18,7 +18,7 @@ def call(path, body=None, token=None, code=200):
         headers["Authorization"] = "Bearer " + token
     req = Request(host + path, data=None if body is None else json.dumps(body).encode(), headers=headers)
     try:
-        response = client.open(req, timeout=20)
+        response = client.open(req, timeout=48)
     except HTTPError as exc:
         response = exc
     with response:
@@ -44,7 +44,7 @@ def verify():
         login = call("auth/login", form)["token"]
         assert call(f"garden/{rid}", token=login)["moments"][0]["id"] == mid
         call(f"moments/{mid}/delete", {}, login)
-        assert call("chat", {"text":"你好"}, login)["source"] == "规则陪伴"
+        assert call("chat", {"text":"你好"}, login)["source"] in ("规则陪伴", "服务器 Qwen")
         call("chat/clear", {}, login)
         print("fresh account, relationship, note, logout, login, chat + cleanup OK", flush=True)
         demo = call("demo", {})["token"]

@@ -35,6 +35,8 @@ class NewMoment(BaseModel):
 
 
 class Resolution(BaseModel):
+    relationship_id: int | None = Field(None, strict=True, gt=0, lt=2**63)
+    only_if_unrepaired: bool = Field(False, strict=True)
     repair: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
 
 
@@ -149,6 +151,10 @@ def resolve(mid: int, data: Resolution, db: Database, session: CurrentSession):
         raise HTTPException(404, "这条点滴不存在")
     if row.kind != "conflict":
         raise HTTPException(422, "仅矛盾记录支持写下和解")
+    if data.relationship_id is not None and row.relationship_id != data.relationship_id:
+        raise HTTPException(404, "这条点滴不在当前关系中")
+    if data.only_if_unrepaired and row.repair:
+        raise HTTPException(409, "已写过和解，请回到点滴查看")
     row.repair = data.repair
     invalidate_moment(db, row, session.user_id)
     db.commit()

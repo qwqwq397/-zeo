@@ -1,14 +1,16 @@
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import delete, select
 
 from app.db.database import begin_change
-from app.db.garden import ChatRevision, Exchange
+from app.db.garden import ChatDetails, ChatRevision, Exchange, Moment
 from app.environment import RULE_SOURCE
 from app.integrations import deepseek
-from app.modules.agent import companion, photo
+from app.modules.agent import companion, photo, skills
+from app.modules.agent.recall import recall
+from app.modules.relationships.router import owned
 from app.modules.auth.router import CurrentSession, Database, resume_change
 from app.modules.moments.router import Kind
 
@@ -25,7 +27,13 @@ EDIT_STYLE = (
 )
 
 
+PositiveId = Annotated[int, Field(strict=True, gt=0, lt=2**63)]
+
+
 class ChatMessage(BaseModel):
+    tool: Literal["auto", "practice", "repair", "recall"] = "auto"
+    relationship_id: PositiveId | None = None
+    moment_id: PositiveId | None = None
     text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=3000)]
 
 
@@ -52,47 +60,77 @@ def polish(data: Draft, session: CurrentSession):
 
 @router.get("/chat")
 def history(db: Database, session: CurrentSession):
-    rows = db.scalars(select(Exchange).where(
+    rows = db.execute(select(Exchange, ChatDetails).outerjoin(ChatDetails).where(
         Exchange.user_id == session.user_id
     ).order_by(Exchange.id))
     items = []
-    for row in rows:
-        items.append({"role": "user", "text": row.question, "source": ""})
-        items.append({"role": "assistant", "text": row.answer, "source": row.source})
-    return {"items": items, "configured": deepseek.configured(), "provider": deepseek.provider()}
+    for row, detail in rows:
+        extra = detail.extra if detail else {}
+        target = {"relationship_id": detail.relationship_id} if detail and detail.relationship_id else {}
+        items.append({"role": "user", "text": row.question, "source": "", **target})
+        items.append({"role": "assistant", "text": row.answer, "source": row.source, **target, **extra})
+    name = deepseek.chat_provider()
+    return {"items": items, "configured": bool(name), "provider": name, "tools": skills.TOOLS}
+
+
+def _check_target(db, uid, data):
+    rid = data.relationship_id
+    if rid is not None:
+        owned(db, uid, rid)
+    if data.tool != "auto" and not rid:
+        raise HTTPException(422, "请先选择一个你")
+    if (data.tool == "repair") != (data.moment_id is not None):
+        raise HTTPException(422, "请在写和解时选择一条心结")
+    if data.tool == "repair":
+        row = db.scalar(select(Moment).where(Moment.id == data.moment_id, Moment.relationship_id == rid,
+                                             Moment.deleted.is_(False), Moment.kind == "conflict"))
+        if not row:
+            raise HTTPException(404, "这条心结不可用")
+        if row.repair:
+            raise HTTPException(409, "已写过和解，请回到点滴查看")
 
 
 @router.post("/chat")
 def chat(data: ChatMessage, db: Database, session: CurrentSession):
-    uid = session.user_id
+    uid, rid = session.user_id, data.relationship_id
+    _check_target(db, uid, data)
     revision = db.scalar(select(ChatRevision.revision).where(ChatRevision.user_id == uid)) or 0
-    recent = db.scalars(select(Exchange).where(
-        Exchange.user_id == uid
-    ).order_by(Exchange.id.desc()).limit(4)).all()
-    context = []
-    for row in reversed(recent):
-        context.extend([
-            {"role": "user", "content": row.question},
-            {"role": "assistant", "content": row.answer},
-        ])
-    context.append({"role": "user", "content": data.text})
-    last_question = recent[0].question if recent else ""
-    # Free up the pooled connection before the optional network request.
-    db.rollback()
-    reply = deepseek.complete(CHAT_STYLE, context)
-    source = deepseek.provider() if reply else RULE_SOURCE + "陪伴"
-    if not reply:
-        reply = companion.respond(data.text, last_question)
+    if data.tool == "recall":
+        result = recall(db, uid, rid, data.text)
+        db.rollback()
+    else:
+        recent = db.scalars(select(Exchange).outerjoin(ChatDetails).where(
+            Exchange.user_id == uid, ChatDetails.relationship_id == rid,
+            (ChatDetails.in_context.is_(True) | ChatDetails.exchange_id.is_(None))
+        ).order_by(Exchange.id.desc()).limit(4)).all() if data.tool == "auto" else []
+        context = []
+        for row in reversed(recent):
+            context.extend([{"role": "user", "content": row.question},
+                            {"role": "assistant", "content": row.answer}])
+        context.append({"role": "user", "content": data.text})
+        last_question = recent[0].question if recent else ""
+        db.rollback()
+        result = skills.respond(CHAT_STYLE, context, data.tool, rid, data.moment_id)
+        if not result:
+            result = {"text": companion.respond(data.text, last_question), "source": RULE_SOURCE + "陪伴"}
 
-    # A clear or a second conversation from another device should not be overwritten.
     resume_change(db, session)
     newest = db.get(ChatRevision, uid)
     if (newest.revision if newest else 0) != revision:
         raise HTTPException(409, "对话已更新，请刷新后再试")
+    _check_target(db, uid, data)
     db.merge(ChatRevision(user_id=uid, revision=revision + 1))
-    db.add(Exchange(user_id=uid, question=data.text, answer=reply, source=source))
+    row = Exchange(user_id=uid, question=data.text, answer=result["text"], source=result["source"])
+    db.add(row)
+    db.flush()
+    extra = {key: result[key] for key in ("action", "sources") if key in result}
+    if extra or rid or data.tool != "auto":
+        db.add(ChatDetails(exchange_id=row.id, relationship_id=rid, extra=extra,
+                           in_context=data.tool == "auto" and "action" not in extra))
     db.commit()
-    return {"text": reply, "source": source}
+    if rid:
+        result["relationship_id"] = rid
+    return result
 
 
 @router.post("/chat/clear")

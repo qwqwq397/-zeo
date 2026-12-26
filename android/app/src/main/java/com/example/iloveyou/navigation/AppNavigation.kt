@@ -40,8 +40,8 @@ fun AppNavigation(model: SessionViewModel) {
                     preferences.edit().putBoolean("read_v1", true).apply()
                     guide = false
                 } else {
-                    BackHandler(enabled = model.entry != Entry.Welcome || model.verifying) {
-                        if (model.verifying) model.logout() else model.show(Entry.Welcome)
+                    BackHandler(enabled = model.entry != Entry.Welcome && !model.verifying) {
+                        model.show(Entry.Welcome)
                     }
                     LoginScreen(model.entry, model)
                 }

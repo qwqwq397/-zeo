@@ -28,6 +28,23 @@ internal data class PhotoEdit(
     val face: Face = Face(.5f, .47f, .23f)
 )
 
+// Decode before decorating a photo. Partial pixels must never be baked into a new JPEG.
+internal fun decodeCompletePhoto(file: File, maxSide: Int): Bitmap {
+    if (android.os.Build.VERSION.SDK_INT < 28) return decodePhoto(file, maxSide)
+    return try {
+        ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ ->
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            decoder.setOnPartialImageListener { false }
+            val size = info.size
+            val scale = maxSide.toFloat() / max(size.width, size.height)
+            if (scale < 1f) decoder.setTargetSize(max(1, (size.width * scale).roundToInt()),
+                max(1, (size.height * scale).roundToInt()))
+        }
+    } catch (e: ImageDecoder.DecodeException) {
+        throw IOException("照片读取不完整，请下载原图后重新选择", e)
+    }
+}
+
 internal fun decodePhoto(file: File, maxSide: Int): Bitmap {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeFile(file.path, bounds)

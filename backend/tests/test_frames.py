@@ -85,7 +85,7 @@ class FrameTest(HttpTestCase):
             {"avatar": dict(look, landmarks=[1, 2])},
             {"avatar": dict(look, heightStep=6)}, {"avatar": dict(look, widthStep=0)},
             {"avatar": dict(look, hair=-1)}, {"avatar": dict(look, hair=32)},
-            {"avatar": dict(look, version=2)}, {"avatar": dict(look, style="random")},
+            {"avatar": dict(look, version=3)}, {"avatar": dict(look, style="random")},
             {"avatar": dict(look, glasses=True)}, {"avatar": dict(look, propTagId="missing")},
             {"tags": [tag, dict(tag, id="2", label="#猫")]},
             {"tags": [tag, dict(tag, label="狗")]},
@@ -101,6 +101,84 @@ class FrameTest(HttpTestCase):
             with self.subTest(invalid=invalid):
                 self.api(self.extras, {"base_revision": 0, **invalid}, 422)
         self.assertEqual(self.api(self.extras)["revision"], 0)
+
+    def test_v2_character_roundtrip_and_old_look_shape(self):
+        old = {"version": 1, "style": "chibi"}
+        defaults = dict(fine=None, locks=None, skinRgb=None, hairRgb=None, topRgb=None, pose=0, motif="")
+        first = self.api(self.extras, {"base_revision": 0, "avatar": dict(old, **defaults)})
+        self.assertTrue(defaults.keys().isdisjoint(first["avatar"]))
+
+        face = {"faceWidth": 22, "jaw": -38, "chin": 5, "eyeSize": 2, "eyeOpen": -1, "eyeGap": 30,
+                "eyeTilt": -10, "browHeight": 3, "browTilt": 60, "noseWidth": -100, "noseLength": 100,
+                "mouthWidth": 70, "lip": -33}
+        locks = {"crown": 64, "left": [50, 60, 61, 70, 75, 72, 30, 0], "right": [100] * 8,
+                 "fringe": [81, 60, 38, 29, 40, 60, 82]}
+        outfit = {"version": 2, "style": "illustration", "topRgb": 0x225588, "motif": "00110100" * 8}
+        custom = dict(outfit, fine=face, locks=locks, skinRgb=0xFFFFFF, hairRgb=0, pose=2)
+        body = {"base_revision": 1, "avatar": custom, "wardrobe": {"漫步": outfit, "旧衣": old}}
+        saved = self.api(self.extras + "?look_version=2", body)
+        self.assertEqual({k: saved["avatar"][k] for k in custom}, custom)
+        self.assertTrue(defaults.keys().isdisjoint(saved["wardrobe"]["旧衣"]))
+        self.assertEqual(saved["wardrobe"]["漫步"]["motif"], outfit["motif"])
+        self.assertTrue({"fine", "locks", "skinRgb", "hairRgb", "pose"}.isdisjoint(saved["wardrobe"]["漫步"]))
+        self.assertEqual(self.api(self.extras), saved)
+        self.call(self.extras, token=self.peer, status=404)
+        self.call(self.extras + "?look_version=2", body, self.peer, 404)
+        self.api(self.extras + "?look_version=2", body, 409)
+        self.assertIsNone(self.api("profile-extras/0")["avatar"])
+        self.assertIsNone(self.api(f"profile-extras/{self.ideal}")["avatar"])
+
+    def test_v2_validation_shape_privacy_and_no_unbounded_payloads(self):
+        look = dict(version=2, style="illustration")
+        locks = dict(crown=100, left=[60] * 8, right=[75] * 8, fringe=[0] * 7)
+        for invalid in [
+            {"fine": {"chin": -101}}, {"fine": {"eyeOpen": 101}}, {"fine": {"jaw": 0.2}},
+            {"fine": {"noseWidth": True}}, {"fine": {"landmarks": [1, 2]}},
+            {"locks": dict(locks, left=[0] * 7)}, {"locks": dict(locks, right=[100] * 9)},
+            {"locks": dict(locks, fringe=[0] * 8)}, {"locks": dict(locks, left=[-1] * 8)},
+            {"locks": dict(locks, right=[101] * 8)}, {"locks": dict(locks, crown=101)},
+            {"locks": dict(locks, mask="private")}, {"locks": {"crown": 50}},
+            {"skinRgb": -1}, {"hairRgb": 0x1000000}, {"topRgb": False},
+            {"motif": "0" * 63}, {"motif": "1" * 65}, {"motif": "ab" * 32},
+            {"motif": " " + "1" * 64}, {"pose": 3}, {"pose": -1}, {"pose": True},
+            {"uri": "private"}, {"original": "private"}, {"photo": "private"},
+        ]:
+            with self.subTest(invalid=invalid):
+                self.api(self.extras + "?look_version=2",
+                         {"base_revision": 0, "avatar": dict(look, **invalid)}, 422)
+        for feature in [
+            {"fine": {"jaw": 5}}, {"locks": locks}, {"skinRgb": 0}, {"hairRgb": 0}, {"pose": 1},
+            {"topRgb": 0}, {"motif": "1" * 64},
+        ]:
+            with self.subTest(feature=feature):
+                self.api(self.extras, {"base_revision": 0, "avatar": dict(look, version=1, **feature)}, 422)
+                if not (feature.keys() & {"topRgb", "motif"}):
+                    self.api(self.extras, {"base_revision": 0, "wardrobe": {"春日": dict(look, **feature)}}, 422)
+        self.api(self.extras + "?look_version=3", {"base_revision": 0}, 422)
+        self.assertEqual(self.api(self.extras)["revision"], 0)
+
+    def test_old_client_does_not_erase_custom_layers_but_new_client_can_clear_them(self):
+        outfit = {"version": 2, "style": "manga", "topRgb": 0x335599, "motif": "10" * 32}
+        custom = dict(outfit, fine={"eyeTilt": 26}, prop="camera", propTagId="photo", hairRgb=0)
+        self.api(self.extras, {"base_revision": 0, "avatar": custom, "wardrobe": {"雨天": outfit},
+                               "tags": [{"id": "photo", "label": "相机"}]})
+        # A v1 reader understands the version number but drops all newer fields.
+        old = {"version": 2, "style": "manga", "top": 2, "glasses": 1}
+        saved = self.api(self.extras, {"base_revision": 1, "avatar": old, "wardrobe": {"雨天": old}})
+        self.assertEqual(saved["avatar"]["fine"]["eyeTilt"], 26)
+        self.assertEqual(saved["avatar"]["fine"]["jaw"], 0)
+        self.assertEqual(saved["avatar"]["hairRgb"], 0)
+        self.assertEqual(saved["avatar"]["glasses"], 1)
+        self.assertEqual(saved["wardrobe"]["雨天"]["motif"], outfit["motif"])
+        self.assertEqual(saved["wardrobe"]["雨天"]["top"], 2)
+        kept = self.api(self.extras, {"base_revision": 2, "tags": []})
+        self.assertEqual(kept["avatar"], saved["avatar"])
+        self.assertEqual(kept["wardrobe"], saved["wardrobe"])
+        reset = self.api(self.extras + "?look_version=2", {"base_revision": 3, "avatar": old})
+        self.assertNotIn("fine", reset["avatar"])
+        self.assertNotIn("hairRgb", reset["avatar"])
+        self.assertEqual(reset["wardrobe"], {})
+        self.assertIsNone(self.api(self.extras + "?look_version=2", {"base_revision": 4})["avatar"])
 
     def test_concurrent_edits_and_restart(self):
         def write(i):

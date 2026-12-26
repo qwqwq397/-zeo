@@ -113,7 +113,7 @@ internal fun ColumnScope.PlumSelection(session: PlumSession, notes: List<JSONObj
             verticalArrangement = Arrangement.spacedBy(9.dp)) {
             if (selectedOnly) {
                 item {
-                    Text(if (picks.isEmpty()) "还没选回忆，先回到「选回忆」吧。"
+                    Text(if (picks.isEmpty()) "还没选回忆。点「选回忆」添加图文，也可以直接看花迹。"
                         else "按这个顺序翻开。片段放不下的点滴留在回忆列。", color = Quiet, fontSize = 14.sp)
                 }
             } else {
@@ -146,7 +146,7 @@ internal fun ColumnScope.PlumSelection(session: PlumSession, notes: List<JSONObj
                 }
                 if (choices.isEmpty() && !loading && next == null && failure == null) item {
                     Text(if (notes.none { it.optString("media_type") != "video" })
-                        "还没有可以选的回忆。先去「点滴」发一张照片或写一段话。"
+                        "这段视频可以直接看花迹。想拉开相纸，先在当前「你」的「点滴」里发一张照片或一段文字。"
                         else "这次没有找到图文点滴，试试换一个筛选条件。", color = Quiet, fontSize = 14.sp)
                 }
             }
@@ -165,15 +165,35 @@ internal fun ColumnScope.PlumSelection(session: PlumSession, notes: List<JSONObj
         }
     }
     Surface(tonalElevation = 2.dp, shadowElevation = 4.dp) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp),
-            horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically) {
-            CategoryChip("手势", !session.manual) { session.manual = false }
-            Box(Modifier.testTag("plumManual")) {
-                CategoryChip("手动", session.manual) { session.manual = true }
-            }
-            Button(session::prepare, Modifier.weight(1f).heightIn(min = 48.dp).testTag("plumNext"),
-                enabled = picks.isNotEmpty(), contentPadding = PaddingValues(6.dp)) {
-                Text(if (session.manual) "手动排版" else "识别手势", fontSize = 15.sp)
+        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            val flowersOnly = picks.isEmpty()
+            Text(when {
+                flowersOnly -> "直接识别指尖，或点图文下的「美好」「选作遗憾」加入回忆。"
+                session.manual -> "已选 ${picks.size} 条 · 拖动相纸调整位置和时间。"
+                picks.size == 1 -> "已选 1 条 · 两根食指靠近，停一下再拉开。另选一条可翻页。"
+                else -> "已选 ${picks.size} 条 · 双手拉开相纸，看清照片后再张掌横挥。"
+            }, color = Pine, fontSize = 13.sp, lineHeight = 18.sp)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                if (!flowersOnly) {
+                    CategoryChip("手势", !session.manual) { session.manual = false }
+                    Box(Modifier.testTag("plumManual")) {
+                        CategoryChip("手动", session.manual) { session.manual = true }
+                    }
+                }
+                Button(session::prepare, Modifier.weight(1f).heightIn(min = 48.dp).testTag("plumNext"),
+                    contentPadding = PaddingValues(6.dp)) {
+                    if (flowersOnly) {
+                        Icon(Icons.Outlined.LocalFlorist, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(when {
+                        flowersOnly -> "只看花迹"
+                        session.manual -> "手动排版"
+                        else -> "识别手势"
+                    }, fontSize = 15.sp)
+                }
             }
         }
     }
@@ -196,8 +216,8 @@ private fun PlumIntro(session: PlumSession, preview: Frame?) {
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("让手心开出那一天", fontFamily = BrushFont, fontSize = 22.sp, color = Ink)
-                    Text(if (session.manual) "挑两三条回忆，在画面中拖动相纸，调节大小和时间。"
-                        else "食指写花，双手捏合拉开照片，挥手翻页。没有手势也能手动摆放。",
+                    Text(if (session.manual && session.picks.isNotEmpty()) "挑两三条回忆，在画面中拖动相纸，调节大小和时间。"
+                        else "单指画梅。两根食指或双手捏合后靠近，停一拍再向两边拉开。留两秒看照片。",
                         color = Ink, fontSize = 13.sp, lineHeight = 19.sp)
                     Text(if (duration > 300) "${plumTime(session.clipStart)} – ${plumTime(session.clipStart + session.clipDuration)}    选片段 ›"
                         else "原片开头 · 最长 10 秒",

@@ -1,4 +1,3 @@
-import hashlib
 import secrets
 from datetime import timedelta, timezone
 from typing import Annotated
@@ -7,13 +6,16 @@ from argon2 import PasswordHasher, Type
 from argon2.exceptions import VerifyMismatchError
 from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, Field, SecretStr, field_validator
+from pydantic import BaseModel, Field, SecretStr, StrictBool, field_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db.database import LoginSession, Relationship, User, begin_change, get_db, utc_now
 from app.environment import BETA, DEVELOPMENT
+from app.modules.auth.persistent import (
+    RefreshRequest, access_hash, digest, issue_persistent, renew, retire, verify_access,
+)
 
 router = APIRouter(prefix="/auth")
 Database = Annotated[Session, Depends(get_db)]
@@ -23,6 +25,7 @@ dummy_hash = hasher.hash(secrets.token_urlsafe())
 
 
 class Credentials(BaseModel):
+    persistent: StrictBool = False
     username: str = Field(min_length=1, max_length=32 if BETA else None)
     password: SecretStr = Field(min_length=8 if BETA else 1, max_length=128 if BETA else None)
 
@@ -39,11 +42,9 @@ class Credentials(BaseModel):
         return value
 
 
-def digest(token: str) -> str:
-    return hashlib.sha256(token.encode()).hexdigest()
-
-
-def issue_session(db: Session, user: User):
+def issue_session(db: Session, user: User, *, persistent: bool = False):
+    if persistent:
+        return issue_persistent(db, user)
     token = secrets.token_urlsafe(32)
     expires = utc_now() + timedelta(days=1)
     db.add(LoginSession(user_id=user.id, token_hash=digest(token), expires_at=expires))
@@ -68,7 +69,7 @@ def register(data: Credentials, db: Database):
             Relationship(owner_id=user.id, display_name="小林", kind="other"),
             Relationship(owner_id=user.id, display_name="理想中的自己", kind="ideal_self"),
         ])
-    return issue_session(db, user)
+    return issue_session(db, user, persistent=data.persistent)
 
 
 @router.post("/login")
@@ -80,17 +81,16 @@ def login(data: Credentials, db: Database):
         raise HTTPException(401, "用户名或密码错误") from None
     if user is None:
         raise HTTPException(401, "用户名或密码错误")
-    return issue_session(db, user)
+    return issue_session(db, user, persistent=data.persistent)
 
 
 def current_session(db: Database, auth: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)]):
-    session = auth and db.scalar(select(LoginSession).where(
-        LoginSession.token_hash == digest(auth.credentials),
-        LoginSession.revoked_at.is_(None),
-        LoginSession.expires_at > utc_now(),
-    ))
-    if not session:
+    if not auth:
         raise HTTPException(401, "请重新登录", headers={"WWW-Authenticate": "Bearer"})
+    presented = access_hash(auth.credentials)
+    session = verify_access(db, presented)
+    # db.rollback() expires ORM attributes while a model call or upload runs.
+    db.info["presented_access_hash"] = presented
     return session
 
 
@@ -100,8 +100,8 @@ CurrentSession = Annotated[LoginSession, Depends(current_session)]
 def resume_change(db: Session, session: LoginSession) -> None:
     """Slow requests may finish after logout. Recheck before saving their result."""
     begin_change(db)
-    db.refresh(session)
-    if session.revoked_at or session.expires_at <= utc_now():
+    presented = db.info.get("presented_access_hash") or session.token_hash
+    if verify_access(db, presented) is not session:
         raise HTTPException(401, "请重新登录")
 
 
@@ -113,6 +113,18 @@ def me(db: Database, session: CurrentSession):
 
 @router.post("/logout", status_code=204)
 def logout(db: Database, session: CurrentSession):
-    session.revoked_at = utc_now()
-    db.commit()
+    resume_change(db, session)
+    retire(db, session)
+    return Response(status_code=204)
+
+
+@router.post("/refresh")
+def refresh(data: RefreshRequest, db: Database, response: Response):
+    response.headers["Cache-Control"] = "private, no-store"
+    return renew(db, data)
+
+
+@router.post("/revoke", status_code=204)
+def revoke(data: RefreshRequest, db: Database):
+    renew(db, data, revoke=True)
     return Response(status_code=204)

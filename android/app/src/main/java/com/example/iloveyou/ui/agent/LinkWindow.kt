@@ -229,5 +229,5 @@ private fun ColumnScope.Letters(
             }
         }
     }
-    SendBar(text, update, "给对方留言…", enabled, send)
+    SendBar(text, update, "给对方留言…", enabled, send = send)
 }

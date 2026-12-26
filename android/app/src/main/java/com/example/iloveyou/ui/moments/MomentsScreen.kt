@@ -78,8 +78,10 @@ fun MomentsScreen(
     composeNow: Boolean,
     onComposeHandled: () -> Unit,
     highlight: Long?,
-    onHighlighted: () -> Unit
+    onHighlighted: () -> Unit,
+    persistDraft: Boolean = false
 ) {
+    val draftSlot = rememberDraftSlot(api, person.id, persistDraft)
     val listState = rememberLazyListState()
     val directory = rememberMediaDirectory(api, person.id)
     val scope = rememberCoroutineScope()
@@ -182,6 +184,23 @@ fun MomentsScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
+                draftSlot?.saved?.takeIf { editor == null }?.let { draft ->
+                    item(key = "draft-${draft.clientId}") {
+                        Surface(onClick = { editor = "text" }, modifier = Modifier.fillMaxWidth().testTag("resumeMomentDraft"),
+                            color = PaleGreen, shape = RoundedCornerShape(20.dp)) {
+                            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.Edit, null, tint = Pine)
+                                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                                    val title = Mood.entries.first { it.key == draft.kind }.title
+                                    Text("文字草稿 · $title", fontWeight = FontWeight.SemiBold, color = Pine)
+                                    Text(if (draft.reselect) "只保留了文字，影像需重新选择" else "仅保存在这台设备，还没有发布",
+                                        fontSize = 13.sp, lineHeight = 20.sp, color = Ink)
+                                }
+                                Text("继续写", color = Pine, fontSize = 14.sp)
+                            }
+                        }
+                    }
+                }
                 if (visible.isEmpty()) item {
                     BlankPage(filter, person.name) { editor = it }
                 }
@@ -200,14 +219,19 @@ fun MomentsScreen(
             onClick = { editor = "text" },
             shape = RoundedCornerShape(50),
             containerColor = Plum, contentColor = Color.White,
-            modifier = Modifier.align(Alignment.BottomEnd).padding(18.dp),
+            modifier = Modifier.align(Alignment.BottomEnd).padding(18.dp).testTag("newMoment"),
             icon = { Icon(Icons.Default.Add, null) },
             text = { Text("记一笔", fontWeight = FontWeight.Bold) }
         )
-        SnackbarHost(notices, Modifier.align(Alignment.BottomCenter))
+        // Keep the publish notification out of the next entry's touch target.
+        SnackbarHost(notices, Modifier.align(Alignment.BottomCenter)
+            .padding(bottom = if (visible.isEmpty()) 0.dp else 84.dp))
     }
-    editor?.let { opening ->
-        MomentEditor(api, person, opening, filter, onClose = { editor = null }) { published ->
+    editor?.takeIf { draftSlot?.loaded != false }?.let { opening ->
+        MomentEditor(api, person, opening, filter, onClose = {
+            editor = null
+            if (draftSlot?.saved != null) scope.launch { listState.scrollToItem(0) }
+        }, draftSlot = draftSlot) { published ->
             editor = null
             filter = ""
             publishedAfter = moments.firstOrNull()?.optLong("id") ?: -1L

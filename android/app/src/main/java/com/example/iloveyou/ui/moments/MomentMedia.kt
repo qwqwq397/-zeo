@@ -52,7 +52,9 @@ internal suspend fun pickFile(context: Context, uri: Uri, draftScope: String): I
     }
     val destination = File(cache, UUID.randomUUID().toString())
     try {
-        resolver.openInputStream(uri)?.use { input ->
+        val asset = resolver.openAssetFileDescriptor(uri, "r") ?: throw IOException("无法读取，请重新选择")
+        val expected = asset.declaredLength
+        asset.use { it.createInputStream().use { input ->
             destination.outputStream().use { out ->
                 val buffer = ByteArray(64 * 1024)
                 var total = 0L
@@ -65,9 +67,12 @@ internal suspend fun pickFile(context: Context, uri: Uri, draftScope: String): I
                     out.write(buffer, 0, bytes)
                 }
             }
-        } ?: throw IOException("无法读取，请重新选择")
+        } }
+        if (expected >= 0 && expected != destination.length()) {
+            throw IOException("素材读取不完整，请下载原文件后重新选择")
+        }
         if (video) videoFrame(destination, 0, 240).bitmap.recycle()
-        else decodePhoto(destination, 240).recycle()
+        else decodeCompletePhoto(destination, 240).recycle()
         Import(destination, if (video) type else "image/jpeg")
     } catch (error: Exception) {
         destination.delete()
@@ -196,7 +201,7 @@ internal suspend fun uploadMedia(
     withContext(Dispatchers.IO) {
         if (media.isVideo) return@withContext api.upload(media.file, media.type, rid, key, progress)
         // Re-render at full export resolution. Only the final JPEG leaves the app.
-        val photo = decodePhoto(media.file, 2048)
+        val photo = decodeCompletePhoto(media.file, 2048)
         val result = try {
             stamp(develop(photo, edit.tone), edit, inPlace = true)
         } finally {

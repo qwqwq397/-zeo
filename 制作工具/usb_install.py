@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import sys
 
-APK = Path(__file__).resolve().parents[1] / "交付" / "梅间-1.3.0.apk"
+APK = Path(__file__).resolve().parents[1] / "交付" / "梅间-1.4.0.apk"
 COMPONENT = "com.example.iloveyou.meijian.beta/com.example.iloveyou.MainActivity"
 
 
@@ -87,7 +87,7 @@ def choose_phone(adb):
 
 
 def main():
-    print("梅间 · Android 1.3.0")
+    print("梅间 · Android 1.4.0")
     verify_package()
     adb = find_adb()
     device = (adb, "-s", choose_phone(adb))

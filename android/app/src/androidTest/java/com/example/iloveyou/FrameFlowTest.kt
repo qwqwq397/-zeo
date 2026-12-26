@@ -83,6 +83,20 @@ class FrameFlowTest {
         tap("保存造型")
         node(hasText("修改已保留"))
         step("online")
+        // The emulator runner starts a fresh server process asynchronously.
+        // Check the connection before tapping Retry, without replaying the write.
+        kotlinx.coroutines.runBlocking {
+            kotlinx.coroutines.withTimeout(30_000) {
+                while (true) {
+                    try {
+                        api.get("profile-extras/0")
+                        break
+                    } catch (_: java.io.IOException) {
+                        kotlinx.coroutines.delay(200)
+                    }
+                }
+            }
+        }
         tap("重试")
         waitGone(hasContentDescription("关闭换装"))
         tap(hasText("同框") and isSelectable())
@@ -104,6 +118,75 @@ class FrameFlowTest {
         node(hasText("我的练习记录  ·  0 条点滴"))
         tap("我做到了")
         node(hasText("这次的目标，做到了。"))
+    }
+
+    @Test fun photoDetailsSurviveTwoPersonSave() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("live") == "true")
+        assumeTrue(BuildConfig.APPLICATION_ID.endsWith(".isolated"))
+        tap("登录")
+        tap("参观示例花园")
+        node(hasText("梅园") and isSelected())
+        val (api, id) = ui.runOnIdle {
+            val model = androidx.lifecycle.ViewModelProvider(ui.activity)
+                .get(com.example.iloveyou.viewmodel.SessionViewModel::class.java)
+            model.gardenApi to requireNotNull(model.selectedId)
+        }
+        val runner = InstrumentationRegistry.getInstrumentation()
+        val photo = runner.context.assets.open("pair_portrait.jpg").use {
+            requireNotNull(android.graphics.BitmapFactory.decodeStream(it))
+        }
+        val generated = try {
+            kotlinx.coroutines.runBlocking {
+                com.example.iloveyou.ui.me.makeSingleLook(runner.targetContext, photo,
+                    com.example.iloveyou.ui.me.Look(top = 1)).look
+            }
+        } finally { photo.recycle() }
+        val path = "profile-extras/$id"
+        val session = com.example.iloveyou.ui.me.frameJson
+        val initial = kotlinx.coroutines.runBlocking {
+            val data = session.decodeFromString<com.example.iloveyou.ui.me.Extras>(api.get(path).toString())
+            api.post("$path?look_version=2", data.copy(avatar = generated).request())
+            api.get("profile-extras/0").getLong("revision")
+        }
+        tap(hasText("同框") and isSelectable())
+        tap(hasTestTag("dress1"))
+        tap("精细捏脸")
+        tap(hasText("眼睛") and isSelectable())
+        node(hasTestTag("fine_eyeGap")).performSemanticsAction(
+            androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(44f) }
+        tap("用这个模样")
+        tap("身形")
+        tap("张开双臂")
+        tap("穿搭")
+        tap("画一枚衣纹")
+        tap("梅花")
+        tap("用这枚衣纹")
+        tap("衣橱")
+        tap("收进衣橱  ·  0/6")
+        node(hasSetTextAction()).performTextReplacement("看花")
+        androidx.test.espresso.Espresso.closeSoftKeyboard()
+        tap("收好")
+        tap("保存造型")
+        waitGone(hasContentDescription("关闭换装"))
+        val read = kotlinx.coroutines.runBlocking {
+            org.junit.Assert.assertEquals(initial, api.get("profile-extras/0").getLong("revision"))
+            session.decodeFromString<com.example.iloveyou.ui.me.Extras>(api.get(path).toString())
+        }
+        val persisted = requireNotNull(read.avatar)
+        org.junit.Assert.assertEquals(2, persisted.pose)
+        org.junit.Assert.assertEquals(44, persisted.fine?.eyeGap)
+        org.junit.Assert.assertEquals(generated.locks, persisted.locks)
+        org.junit.Assert.assertEquals(generated.skinRgb, persisted.skinRgb)
+        val named = read.wardrobe.getValue("看花")
+        org.junit.Assert.assertNull(named.locks)
+        org.junit.Assert.assertNull(named.fine)
+        org.junit.Assert.assertEquals(64, named.motif.length)
+        org.junit.Assert.assertEquals(persisted.motif, named.motif)
+        tap(hasText("我的") and isSelectable())
+        node(hasTestTag("frameTags0"))
+        tap(hasText("同框") and isSelectable())
+        node(hasTestTag("dress1"))
+        step("ab-pair")
     }
 
     @Test fun quizOutfitAndPair() {

@@ -110,8 +110,7 @@ fun AccountDrawer(model: SessionViewModel, close: () -> Unit, onInfo: (Int) -> U
         text = {
             Text(when {
                 model.isDemo -> "每次参观都会打开新的花园。退出后，这里的记录就找不回来了。"
-                model.chatDraft.isNotBlank() -> "还有一条没发给梅团的草稿。退出后草稿会丢失，已保存的记录仍在账号里。"
-                else -> "下次用同一个用户名和密码登录，就能继续照料你的梅树。"
+                else -> "退出会清除这台手机的登录信息、点滴和梅团的未发送草稿。已发布的内容仍在账号里。"
             }, Modifier.verticalScroll(rememberScrollState()))
         },
         dismissButton = { TextButton({ leaving = false }) { Text("取消") } },

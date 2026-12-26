@@ -1,6 +1,8 @@
-# 我爱你 · 梅间 | Mac 本地服务
+# 我爱你 · 梅间 1.4.0 后端
 
-> 当前手机内测环境的配置、验证和恢复方法见[内测交付](../内测交付.md)。下方本机命令仅用于开发。
+安卓展示版通过 HTTPS 连接独立的 Ubuntu 服务，手机无需开启 Mac。1.4.0 支持普通账号恢复登录。旧版客户端和示例花园沿用 24 小时会话。更新步骤见[内测服务升级](#内测服务升级)，环境说明见[内测交付](../内测交付.md)。
+
+## Mac 本地开发
 
 在副本的 `backend/` 目录运行。Python 3.14 已安装时可用以下命令准备独立环境。已有 `.venv` 可以直接运行第三行。
 
@@ -14,18 +16,48 @@ python3.14 -m venv .venv
 
 ## 文件与账号
 
-- 默认数据在 `var/dev.sqlite3`，照片和视频在相邻的 `var/dev.sqlite3.media/`。备份时先停服，再一起复制这两处。环境变量 `ILOVEYOU_DB` 可改用独立数据库文件。虚拟环境、运行数据和密钥均不提交。
+- 默认数据在 `var/dev.sqlite3`，照片和视频、指尖任务、三维文件分别在同名的 `.media/`、`.plum/`、`.portraits/` 目录。完整备份时先停相关写入进程，再一起复制数据库与这些目录。环境变量 `ILOVEYOU_DB` 可改用独立数据库文件。虚拟环境、运行数据和密钥均不提交。
 - 本机 `ILOVEYOU_ENV` 默认是 `development`。注册会得到「小林」和「理想中的自己」两个独立的示例对象。演示入口为每次体验新建一个虚构账号，在服务端保存示例画像、点滴、照片和对话。退出演示后无法凭用户名找回它，长期记录请注册。设置为 `production` 时关闭演示入口和自动建对象。
-- 服务端会话有效期 24 小时，App 令牌保存在内存。在线退出会撤销本次会话。离线退出只清理客户端，原会话在到期前仍可能有效。
+- 手机内测环境为 `beta`。注册时花园为空，用户名去掉首尾空白后限 1 至 32 个字符，密码限 8 至 128 个字符且不能全为空白。1.4.0 安卓端使用 Android Keystore 保护本机普通账号登录凭证，不保存密码。若无法安全保存，本次登录仅在内存中有效。示例账号不持久登录。
+
+## 登录与续期
+
+以下接口均以 `/api/v1` 开头，POST 使用 JSON。时间采用 UTC。客户端把两种令牌都视为不透明字符串。仅访问令牌 `token` 可以放入 `Authorization: Bearer <token>` 请求头。刷新令牌 `refresh_token` 只在续期或撤销时放入请求体。不要将令牌、请求号或密码写入 URL 和日志。
+
+| 接口 | 请求与结果 |
+| --- | --- |
+| POST `/auth/register`、`/auth/login` | 提交 `username`、`password`。注册成功返回 201，登录成功返回 200。默认返回 `user`（含 `id`、`username`）、`token`、`expires_at`，有效期 24 小时 |
+| 同上，另传 `"persistent": true` | 访问令牌有效期 2 小时，额外返回 `refresh_token`、`refresh_expires_at`，刷新期限从签发起算 30 天 |
+| POST `/demo` | 传 `{}`，始终返回 24 小时的临时会话 |
+| GET `/auth/me` | 带访问令牌，返回账号 `id` 和 `username`。恢复登录时用它核对身份 |
+| POST `/auth/refresh` | 提交 `refresh_token` 和可选的 `request_id`，无需访问令牌。成功返回 200 及完整的新凭证和账号，两种旧令牌同时失效，刷新期限重新计算 30 天 |
+| POST `/auth/revoke` | 请求体同续期。撤销本次登录的两种令牌，重复撤销或令牌已失效均返回 204。若续期回包丢失，用原请求号和原刷新令牌一起撤销 |
+| POST `/auth/logout` | 带有效访问令牌，传 `{}`。成功返回 204，同时撤销该会话可能持有的刷新令牌 |
+
+### 断网和并发
+
+同一次登录的并发请求共用一次续期。每次发起新轮换前生成随机 UUID，并将 `request_id` 连同现有凭证一起加密保存。服务端接受 16 至 128 个英文字母、数字、下划线或短横线。回包丢失或进程中断时，重发完全相同的刷新令牌和请求号，可取回原结果，期限不会延长。仅支持最近一次轮换，恢复窗口截至旧刷新令牌和新访问令牌中较早的到期时间，最长 2 小时。缺少请求号时仍能续期一次，但无法恢复丢失的结果。
+
+已登录的请求收到 401 时，有刷新令牌的客户端先尝试续期，成功后用新令牌重试原操作一次。续期返回 401 表示凭证或重试资格已失效，需要重新登录。格式错误返回 422。断网、超时、限流或服务端异常时保留本机凭证和待重试的请求号。退出只影响当前设备这一次登录。离线退出可清除本机状态，但未送达的撤销请求无法使服务端凭证提前失效。
+
+[会话实现](app/modules/auth/persistent.py)只保存令牌和重试凭据的摘要，以及恢复上次响应所需的随机盐和期限。轮换沿用原 `sessions.id`，不会切断指尖开梅任务，临时任务保留原有的最长 24 小时限制。下载成片仍需有效访问令牌。真实三维任务按用户先前授权独立运行，退出登录不会取消已提交的云端任务。
+
+## 内测服务升级
+
+以下步骤面向已配置媒体运行环境、TLS 和 systemd 的内测主机。先升级服务端，再安装新版 APK。
+
+1. 在 `backend/` 运行[自动测试](#自动测试)。用 `bash deploy/beta-package.sh > /private/tmp/meijian-beta-1.4.0.tar.gz` 生成服务包。检查归档中包含 `app/modules/auth/persistent.py`，不要打入数据库、媒体目录或凭据文件。
+2. 在主机核对当前 `beta-current` 指向、服务单元和 `beta.env`，留存旧配置及一致的 SQLite 快照。尽量在视频和三维队列空闲时切换。三维工作进程会随 API 重启，云端提交尚未收到任务编号时中断可能导致受理状态不明。
+3. 将归档解到新的 `/opt/meijian-media/releases/beta-1.4.0-<批次>/`。比对确认配置后，在该目录运行 `sudo bash deploy/install-beta.sh`。[安装脚本](deploy/install-beta.sh)会更新 `beta.env`、服务单元、网关配置及 `beta-current` 链接，并重启 API 和网关。三维工作进程的授权与启用见[三维配置](../三维时光档案/README.md#ubuntu-内测环境)，梅团模型服务见[梅团环境](../梅团智能体/开发步骤与提示词.md)。
+4. API 启动自动增建 `session_refresh`，保留已有账号和会话。长期登录的 `sessions.expires_at` 是整组期限，`session_refresh.access_expires_at` 是本次访问期限。检查本机与 HTTPS 的 `/health`，分别核查 API、网关、三维和梅团服务。使用虚构账号验证登录、续期、旧令牌失效、撤销和示例花园。仅健康检查通过无法验证登录恢复。
+5. 如需回退，恢复原发布链接、配置及单元，重新加载 systemd 并重启关联服务。保留新增表、最新点滴和三维额度账本。旧服务无法使用 1.4.0 签发的长期会话，用户需重新登录。
 
 ## API
 
-以下路径都以 `/api/v1` 开头。除注册、登录与演示外，均通过请求头 `Authorization: Bearer <token>` 验证会话。错误消息在 `detail`。表中 `rid` 为本账号下的关系 ID，`mid` 为点滴 ID。
+下表路径以 `/api/v1` 开头，均通过请求头 `Authorization: Bearer <token>` 验证会话。错误消息在 `detail`。表中 `rid` 为本账号下的关系 ID，`mid` 为点滴 ID。
 
 | 操作 | 输入与结果 |
 | --- | --- |
-| POST `/auth/register`、`/auth/login`、`/demo` | 前两项使用 `username` 和 `password`，演示传空对象。返回 `user, token, expires_at` |
-| GET `/auth/me`、POST `/auth/logout` | 查询本人，退出成功返回 204 |
 | GET、POST `/relationships` | 读取列表或用 `display_name, kind` 新建对象。类型为 `other` 或 `ideal_self` |
 | GET `/garden/{rid}` | 一次获取本人画像、对象画像、树与倒序点滴，键名为 `me, you, tree, moments` |
 | GET `/garden/{rid}/history` | 返回按时间排列的生长回放 `items`。每一帧有 `date, title, text, tree`，末帧的 `tree` 与花园一致 |
@@ -36,10 +68,10 @@ python3.14 -m venv .venv
 | POST `/media`、GET `/media/{id}` | 原始二进制请求体，设置准确的 Content-Type。上限 48 MiB，返回 `id`。下载支持 Range |
 | POST `/moments/{rid}` | 类型 `kind` 为 `daily`、`sweet` 或 `conflict`。文字 `text` 和附件 `media_id` 至少一项，`effect` 记录展示效果。`client_id` 是本次发帖唯一标识，重试时连同原内容重发 |
 | POST `/moments/{mid}/repair`、`/moments/{mid}/delete` | 矛盾记录可写入 `repair`。删除时清空内容并清除绑定的媒体，保留幂等键防止迟到的重试恢复原文 |
-| POST `/film/{rid}` | 按 `ids` 顺序选取 1 到 5 条不同的点滴。可选 `title` 最长 24 字，`captions` 默认开启，成功直接返回 `video/mp4` |
+| POST `/film/{rid}` | 仅用于 Mac 小影，手机内测服务未开放。按 `ids` 顺序选取 1 到 5 条不同的点滴。可选 `title` 最长 24 字，`captions` 默认开启，成功直接返回 `video/mp4` |
 | POST `/photo-style` | 传入不超过 180 字的 `text`。本机模型或关键词选择色调、贴纸、景深，不向外部转发 |
 | POST `/polish` | 传入 `text, kind`，返回 `text, source` 供预览，采纳后再发布 |
-| GET、POST `/chat`、POST `/chat/clear` | 读取本账号的 `items, configured, provider`，对话不随关系切换。发送 `text`，获取回复与来源，清空时删除本账号的所有对话 |
+| GET、POST `/chat`、POST `/chat/clear` | 读取账号级 `items, configured, provider, tools`。发送 `text`，可传 `relationship_id`、`tool` 和和解用的 `moment_id`。按对象筛选模型上下文。清空时删除聊天、摘录和建议，不影响已保存的练习和点滴 |
 | POST `/water/{rid}` | 每个账号每天每棵树浇一次水。已共养时，伙伴的树也获一次水分 |
 | GET `/link/{rid}` | 返回伙伴用户名、`pair_id` 和双方私信；未连接时伙伴名为空 |
 | POST `/link/{rid}/invite`、`/join` | 生成一次性八位邀请码，15 分钟有效，新码替换旧码。另一账号选中自己的对象，调用同一路径下的 `join` 并提交 `code` |
@@ -127,7 +159,9 @@ export PLUM_MODEL_DIR="$PWD/var/plum/models"
 | POST `/relationships/{rid}/portraits/{key}/discard` | 取消任务或丢弃本次预览，保留旧收藏 |
 | POST `/relationships/{rid}/portraits/{key}/delete` | 删除本档案及其待处理版本，保留原帖。删除原帖时也会联动撤销档案 |
 
-启动时自动建表。在原有 `portrait_sample_gardens` 和 `portrait_takes` 之外增加 `portrait_generator`（进程心跳和账号授权）与 `portrait_cloud_jobs`（授权版本、后台阶段、提交时间、任务 ID），已有档案无需重建。对外只返回阶段 `phase`，不返回供应商任务编号和签名链接。接收响应前先持久化提交标记。已取得任务 ID 时重启只查进度，未取得时按受理不明处理。未发出的任务在 5 分钟后失效。预览最长 24 小时，保存后可继续回看。
+手机内测版对所有注册账号开放。每个账号同时最多一份，最多三份在途。工作进程按任务逐一核对照片和点滴归属，再轮询各自的远端任务。共享次数在提交前预留，发出时转入累计账本。达到上限、到期或服务商明确提示余额不足时暂停新提交。
+
+启动时自动建表。在原有 `portrait_sample_gardens` 和 `portrait_takes` 之外增加 `portrait_shared_generator`（内测共享额度、截止时间、停用状态与心跳）、`portrait_generator`（本机单账号心跳）与 `portrait_cloud_jobs`（授权版本、后台阶段、提交时间、任务 ID），已有档案无需重建。对外只返回阶段 `phase`，不返回供应商任务编号和签名链接。接收响应前先持久化提交标记。已取得任务 ID 时重启只查进度，未取得时按受理不明处理。未发出的任务在 5 分钟后失效。预览最长 24 小时，保存后可继续回看。
 
 默认文件目录是 `var/dev.sqlite3.portraits/`，随 `ILOVEYOU_DB` 变化。备份时停止两个进程，将数据库、媒体和此目录一并复制。恢复历史备份前核对云端用量，避免回滚本地次数或恢复过时的任务。示例账号退出后会回收其模型和封面，正式模式仍会清理过期预览。
 
@@ -141,7 +175,7 @@ export PLUM_MODEL_DIR="$PWD/var/plum/models"
 
 [本地渲染器](film/main.swift) 使用 Mac 自带的 AVFoundation 和 Core Graphics。输出为 720 × 1280 像素、每秒 24 帧的无声 H.264 竖屏 MP4，时长约 7 至 21 秒。照片随画面缓慢推进，短片从选定封面处取最多四秒，靠近片尾时会往前取。纯文字点滴会排成信笺。开启字幕时摘录正文，纯文字的已和解记录会附上「后来」。关闭字幕时保留片名、日期、心情与画面。
 
-- 在 Mac 上安装 Xcode Command Line Tools，保留同一副本的 `android/app/src/main/res/` 中的字体与插画。首次生成或 Swift 源码变更后会自动编译并缓存到 `var/render/`，无需安装 FFmpeg。其他系统可运行其余 API，生成小影会返回 501。
+- 在 Mac 上安装 Xcode Command Line Tools，保留同一副本的 `android/app/src/main/res/` 中的字体与插画。首次生成或 Swift 源码变更后会自动编译并缓存到 `var/render/`，无需安装 FFmpeg。非 Mac 的开发环境生成小影会返回 501。内测服务不注册这个接口，视频互动使用指尖开梅。
 - 选择 Mac 可解码的媒体，推荐 JPEG 和 H.264 MP4，视频像素总数上限为 4096 × 2304。上传成功的 WebM 等格式可能无法导出。单个服务进程同一时间制作一段，忙碌返回 429，渲染超过 32 秒返回 504。
 - 全程本机制作，返回前复查会话、点滴归属及和解内容。临时工作目录在请求结束前清除，服务端不保存成片。保存到相册后，导出的视频由用户自行管理。
 
@@ -161,7 +195,9 @@ export PLUM_MODEL_DIR="$PWD/var/plum/models"
 
 ## 文字辅助
 
-聊天和润色使用同一套选择规则。更换启动参数后需重启服务。
+手机端的梅团使用服务器 Qwen3-4B。仅在 beta 环境且 `MEIJIAN_AGENT_QWEN=1` 时开启，固定访问同机回环端口 18768，不使用云端密钥。模型不可用时显示实际的规则或知识来源。手机端日记润色和照片选效果仍用规则。
+
+[梅团开发步骤与提示词](../梅团智能体/开发步骤与提示词.md) 记录了 Ubuntu 安装、来源与开关、知识库、工具边界、恢复和验收。下表适用于 Mac 开发环境，更换启动参数后需重启服务。
 
 | 启动方式 | 文本去向 |
 | --- | --- |
@@ -174,9 +210,10 @@ export PLUM_MODEL_DIR="$PWD/var/plum/models"
 
 ## 自动测试
 
-在 `backend` 目录用隔离数据库和回环端口复测[双人画像与练习](tests/test_frames.py)、原账号、花园、计分和回放。
+在 `backend` 目录用隔离数据库和回环端口复测[登录与续期](tests/test_refresh.py)。覆盖旧库升级、摘要存储、两种期限、并发轮换、丢包和重启后的同请求重试、慢请求复核及撤销。第二条命令复测[双人画像与练习](tests/test_frames.py)、原账号、花园、计分和回放。
 
 ```sh
+MEIJIAN_LOCAL_AI=0 PYTHONPATH=tests .venv/bin/python -B -m unittest -v test_refresh test_api test_beta test_companion test_media_limits test_film.FilmSnapshotTest
 PYTHONPATH=tests .venv/bin/python -m unittest -v test_api test_garden test_growth test_history test_frames
 ```
 

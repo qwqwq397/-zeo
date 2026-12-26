@@ -68,15 +68,6 @@ private val historySaver = Saver<List<Fitting>, String>(
     restore = { frameJson.decodeFromString<List<Fitting>>(it).takeIf { stack -> stack.isNotEmpty() } }
 )
 
-// A named outfit is wearable by the current character. It cannot reset a face or attach a stale tag.
-private fun Look.wearing(item: Look, withAccessories: Boolean = true) = copy(
-    top = item.top, bottom = item.bottom, jacket = item.jacket, shoes = item.shoes, hat = item.hat,
-    color = item.color, pantsColor = item.pantsColor,
-    glasses = if (withAccessories) item.glasses else glasses,
-    prop = if (withAccessories) item.prop else prop,
-    propTagId = if (withAccessories && item.prop != prop) "" else propTagId
-)
-
 @Composable
 fun Wardrobe(
     initial: Look,
@@ -92,13 +83,18 @@ fun Wardrobe(
     var page by rememberSaveable { mutableIntStateOf(0) }
     var discard by rememberSaveable { mutableStateOf(false) }
     var photo by rememberSaveable { mutableStateOf(false) }
+    var fine by rememberSaveable { mutableStateOf(false) }
+    var badge by rememberSaveable { mutableStateOf(false) }
+    // The reference stores drawing options only. It lives for this fitting session.
+    var reference by rememberSaveable { mutableStateOf(frameJson.encodeToString(initial)) }
+    val sample = remember(reference) { frameJson.decodeFromString<Look>(reference) }
     var naming by rememberSaveable { mutableStateOf(false) }
     var deleting by rememberSaveable { mutableStateOf<String?>(null) }
     var measures by rememberSaveable { mutableStateOf(false) }
     fun change(next: Fitting) {
         if (edit != next) history = history.takeLast(16) + next
     }
-    fun wear(next: Look) = change(edit.copy(look = next))
+    fun wear(next: Look) = change(edit.copy(look = next.upgraded()))
     fun close() {
         if (edit != start) discard = true else onClose()
     }
@@ -127,6 +123,7 @@ fun Wardrobe(
                             edit = edit, page = page, modifier = modifier,
                             changePage = { page = it },
                             wear = ::wear, makePhoto = { photo = true },
+                            sample = sample, fine = { fine = true }, badge = { badge = true },
                             measure = { measures = true }, name = { naming = true },
                             delete = { deleting = it }
                         )
@@ -182,10 +179,19 @@ fun Wardrobe(
     // Share the editor's saved-state owner. The dialog itself is recreated on rotation.
     if (photo) {
         PhotoMaker(seed = look, onClose = { photo = false }, onSelect = { picked ->
+            reference = frameJson.encodeToString(picked)
             wear(picked)
             photo = false
             page = 0
         })
+    }
+    if (fine) FaceStudio(look, close = { fine = false }) {
+        wear(it)
+        fine = false
+    }
+    if (badge) MotifStudio(look, close = { badge = false }) {
+        wear(look.copy(motif = it))
+        badge = false
     }
 }
 
@@ -210,6 +216,7 @@ private fun DressingMirror(look: Look, copy: (() -> Unit)?, modifier: Modifier) 
 private fun DressingControls(
     edit: Fitting, page: Int, modifier: Modifier, changePage: (Int) -> Unit,
     wear: (Look) -> Unit, makePhoto: () -> Unit,
+    sample: Look, fine: () -> Unit, badge: () -> Unit,
     measure: () -> Unit, name: () -> Unit, delete: (String) -> Unit
 ) {
     val look = edit.look
@@ -253,9 +260,9 @@ private fun DressingControls(
             }
         }
         when (page) {
-            0 -> FaceOptions(look, wear)
+            0 -> FaceOptions(look, sample, wear, fine)
             1 -> BodyOptions(look, wear, measure)
-            2 -> ClothingOptions(look, wear)
+            2 -> ClothingOptions(look, sample, wear, badge)
             3 -> Accessories(look, wear)
             else -> OutfitList(edit, wear, name, delete)
         }
@@ -288,16 +295,30 @@ private fun PickRow(title: String?, options: List<String>, index: Int, select: (
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Swatches(
-    title: String, index: Int, colors: List<Color>, names: List<String>, select: (Int) -> Unit
+    title: String, index: Int, colors: List<Color>, names: List<String>,
+    rgb: Int? = null, original: Int? = null, select: (Int) -> Unit
 ) {
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(title, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-            Text(names.getOrNull(index).orEmpty(), Modifier.padding(start = 10.dp), color = Quiet, fontSize = 13.sp)
+            Text(if (rgb == null) names.getOrNull(index).orEmpty() else "照片取色",
+                Modifier.padding(start = 10.dp), color = Quiet, fontSize = 13.sp)
         }
         FlowRow(Modifier.fillMaxWidth().selectableGroup()) {
+            val custom = rgb ?: original
+            if (custom != null) {
+                val shade = Color(custom or 0xff000000.toInt())
+                Box(Modifier.size(46.dp).clip(CircleShape)
+                    .selectable(selected = rgb != null, role = Role.RadioButton) { select(-1) }
+                    .semantics { contentDescription = title + "照片取色" }.padding(3.dp)
+                    .border(2.dp, if (rgb != null) Rose else Rule, CircleShape)
+                    .padding(4.dp).background(shade, CircleShape), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Outlined.PhotoCamera, null, Modifier.size(17.dp),
+                        tint = if (shade.luminance() > .42f) Ink else Color.White)
+                }
+            }
             colors.forEachIndexed { i, color ->
-                val active = i == index
+                val active = rgb == null && i == index
                 Box(Modifier.size(46.dp).clip(CircleShape)
                     .selectable(selected = active, role = Role.RadioButton) { select(i) }
                     .semantics { contentDescription = title + names[i] }
@@ -318,7 +339,7 @@ private fun inkRing(color: Color) = if (color.luminance() > .52f) Ink.copy(.16f)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun FaceOptions(look: Look, wear: (Look) -> Unit) {
+private fun FaceOptions(look: Look, sample: Look, wear: (Look) -> Unit, fine: () -> Unit) {
     if (look.style == "emoji") {
         Text("表情", color = Ink, fontWeight = FontWeight.SemiBold)
         FlowRow(Modifier.fillMaxWidth().selectableGroup()) {
@@ -333,11 +354,32 @@ private fun FaceOptions(look: Look, wear: (Look) -> Unit) {
         }
         Text("换成插画、漫画或 Q 版后，可继续调整脸型、发型和五官。", color = Quiet, fontSize = 13.sp)
     } else {
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Blush)
+            .clickable { fine() }.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Outlined.Tune, null, tint = Rose)
+            Text("精细捏脸", Modifier.padding(start = 10.dp).weight(1f), color = Rose,
+                fontWeight = FontWeight.SemiBold)
+            Text(if (look.locks == null) "放大看五官" else "五官与发型轮廓", color = Quiet, fontSize = 13.sp)
+            Icon(Icons.Outlined.ChevronRight, null, tint = Rose)
+        }
         PickRow("脸型", listOf("鹅蛋脸", "圆脸", "瓜子脸", "方脸"), look.face) { wear(look.copy(face = it)) }
-        PickRow("发型", listOf("轻短发", "齐肩发", "长直发", "丸子头", "微卷", "马尾", "寸头", "光头"),
-            look.hair) { wear(look.copy(hair = it)) }
-        Swatches("发色", look.hairColor, HairPalette, hairNames) { wear(look.copy(hairColor = it)) }
-        Swatches("肤色", look.skin, SkinPalette, skinNames) { wear(look.copy(skin = it)) }
+        val presetHair = listOf("轻短发", "齐肩发", "长直发", "丸子头", "微卷", "马尾", "寸头", "光头")
+        val custom = look.locks ?: sample.locks
+        val offset = if (custom == null) 0 else 1
+        PickRow("发型", if (custom == null) presetHair else listOf("照片轮廓") + presetHair,
+            if (look.locks != null) 0 else look.hair + offset) { index ->
+            if (index < offset) wear(look.copy(hair = sample.hair, locks = custom))
+            else wear(look.copy(hair = index - offset, locks = null))
+        }
+        Swatches("发色", look.hairColor, HairPalette, hairNames, look.hairRgb, sample.hairRgb) {
+            wear(if (it < 0) look.copy(hairColor = sample.hairColor, hairRgb = sample.hairRgb ?: look.hairRgb)
+                else look.copy(hairColor = it, hairRgb = null))
+        }
+        Swatches("肤色", look.skin, SkinPalette, skinNames, look.skinRgb, sample.skinRgb) {
+            wear(if (it < 0) look.copy(skin = sample.skin, skinRgb = sample.skinRgb ?: look.skinRgb)
+                else look.copy(skin = it, skinRgb = null))
+        }
         PickRow("眼睛", listOf("杏眼", "圆眼", "细长眼", "下垂眼"), look.eyes) { wear(look.copy(eyes = it)) }
         PickRow("眉形", listOf("平眉", "弯眉", "挑眉", "浓眉"), look.brows) { wear(look.copy(brows = it)) }
         PickRow("表情", listOf("微笑", "开怀", "眨眼", "淡然"), look.expression) { wear(look.copy(expression = it)) }
@@ -346,6 +388,7 @@ private fun FaceOptions(look: Look, wear: (Look) -> Unit) {
 
 @Composable
 private fun BodyOptions(look: Look, wear: (Look) -> Unit, measure: () -> Unit) {
+    PickRow("姿势", listOf("自然站立", "挥手", "张开双臂"), look.pose) { wear(look.copy(pose = it)) }
     BodySlider("身高比例", look.heightStep) { wear(look.copy(heightStep = it)) }
     BodySlider("轮廓宽度", look.widthStep) { wear(look.copy(widthStep = it)) }
     Text("身形只影响画面。你也可以临时填一个数字，看看推荐的初始档位。",
@@ -375,7 +418,12 @@ private fun BodySlider(title: String, step: Int, change: (Int) -> Unit) {
 }
 
 @Composable
-private fun ClothingOptions(look: Look, wear: (Look) -> Unit) {
+private fun ClothingOptions(look: Look, sample: Look, wear: (Look) -> Unit, badge: () -> Unit) {
+    OutlinedButton(onClick = badge, modifier = Modifier.fillMaxWidth()) {
+        Icon(Icons.Outlined.Draw, null, Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(if (look.motif.isEmpty()) "画一枚衣纹" else "编辑衣纹")
+    }
     Text("整套试穿", color = Ink, fontWeight = FontWeight.SemiBold)
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -392,7 +440,10 @@ private fun ClothingOptions(look: Look, wear: (Look) -> Unit) {
     PickRow("上衣", listOf("卫衣", "针织衫", "运动衫", "交领衫", "条纹衫"), look.top) {
         wear(look.copy(top = it))
     }
-    Swatches("上衣颜色", look.color, ClothPalette, fabricNames) { wear(look.copy(color = it)) }
+    Swatches("上衣颜色", look.color, ClothPalette, fabricNames, look.topRgb, sample.topRgb) {
+        wear(if (it < 0) look.copy(color = sample.color, topRgb = sample.topRgb ?: look.topRgb)
+            else look.copy(color = it, topRgb = null))
+    }
     PickRow("下装", listOf("长裤", "百褶裙", "短裤", "长裙"), look.bottom) { wear(look.copy(bottom = it)) }
     Swatches("下装颜色", look.pantsColor, ClothPalette, fabricNames) { wear(look.copy(pantsColor = it)) }
     PickRow("外套", listOf("不穿外套", "牛仔", "风衣", "棒球服"), look.jacket) { wear(look.copy(jacket = it)) }

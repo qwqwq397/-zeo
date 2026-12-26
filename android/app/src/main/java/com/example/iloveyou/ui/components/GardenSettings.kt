@@ -122,6 +122,9 @@ private fun Preferences(model: SessionViewModel, help: () -> Unit) {
         if (details) Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             PrivacyLine("这台手机", "这里的设置自动保存在本机，其他账号也会沿用。退出登录后仍然生效。")
+            if (!demo) PrivacyLine("登录与草稿", if (model.canResume)
+                "本机加密保存登录凭证和未发送的文字，不保存密码。退出账号会清除凭证和草稿。"
+                else "本机暂时无法保存登录状态。请及时发布或另存草稿，关闭后可能需要重新登录。")
             PrivacyLine("梅间服务器", "账号、画像、点滴、附件和梅团对话会保存在服务器。退出不会删除记录。请勿上传私密资料。")
             PrivacyLine("共养伙伴", "对方能看到你的用户名、共养留言和浇水。个人画像、点滴和梅团对话不会共享。")
             PrivacyLine("立体形象", "同意生成后，框选的照片区域会发给腾讯云混元。请先征得照片中人物的同意。")
@@ -168,7 +171,7 @@ private fun StartTabPicker(selected: MainTab?, select: (MainTab?) -> Unit, close
                         RadioButton(chosen, null)
                     }
                 }
-                Detail("选「自动」时，登录自己的账号会打开「我的」，参观示例花园会打开「梅园」。")
+                Detail("自动恢复登录时回到上次的页面。手动登录选「自动」会打开「我的」，参观示例花园会打开「梅园」。")
             }
         },
         confirmButton = { TextButton(close) { Text("取消") } }

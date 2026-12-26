@@ -116,5 +116,8 @@ def analyze(clip, automatic, progress):
                         if dist(candidate.wrist, found[0].wrist) > max(found[0].width, candidate.width):
                             found.append(candidate)
             frames.append(Frame(ms, found, boxes, cut))
+            # A small grid is sufficient to compare visual clutter in candidate positions.
+            gray = cv2.cvtColor(thumb, cv2.COLOR_RGB2GRAY)
+            frames[-1].luma = cv2.resize(gray, (12, 16), interpolation=cv2.INTER_AREA).tolist()
             progress(5 + min(87, round(ms * 87 / clip.duration)))
     return frames, notices

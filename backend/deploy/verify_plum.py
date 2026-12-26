@@ -58,12 +58,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--check-audio", action="store_true", help="mux a synthetic audio timing signal")
     parser.add_argument("--beta", action="store_true", help="exercise the HTTPS beta using its Android CA")
+    parser.add_argument("--v2", action="store_true", help="check the distance-driven reveal and seal")
     args = parser.parse_args()
     if args.beta:
         HOST = "https://47.110.65.253:18443/api/v1/"
         OUTPUT = ROOT.parent / "交付/指尖开梅-内测实测.mp4"
         ca = ROOT.parent / "android/app/src/beta/res/raw/beta_ca.pem"
         opener = build_opener(ProxyHandler({}), HTTPSHandler(context=ssl.create_default_context(cafile=str(ca))))
+    if args.v2:
+        OUTPUT = OUTPUT.with_name("指尖开梅-跟手实测.mp4" if args.beta else "指尖开梅-跟手联调.mp4")
     token = url = None
     notes = []
     try:
@@ -89,6 +92,8 @@ if __name__ == "__main__":
         print("upload retries and originals OK", flush=True)
         body = dict(video_moment_id=hand, mode="auto", client_id="probe",
                     items=[dict(moment_id=tea, style="bloom"), dict(moment_id=words, style="bud")])
+        if args.v2:
+            body["effect_version"] = 2
         job = request(f"relationships/{rid}/gesture-films", body)
         url = "gesture-films/" + job["job_id"]
         wait("ready")
@@ -99,6 +104,14 @@ if __name__ == "__main__":
         assert [e["gesture"] for e in events] == ["reveal", "swipe_next"]
         assert [e["target_moment_id"] for e in events] == [tea, words]
         assert len(manifest["tips"]) > 10
+        if args.v2:
+            assert manifest["effect_version"] == 2 and not manifest["suggestions"]
+            track = manifest["pulls"][0]
+            path = track["progress"]
+            assert path[0] == [events[0]["start_ms"], 0] and path[-1][1] == 1
+            assert any(.25 <= p <= .75 for _, p in path)
+            print("opening", path[0], path[len(path)//2], path[-1], "position",
+                  [events[0][k] for k in ("x", "y", "w", "h")], flush=True)
         saved = f"relationships/{rid}/moments/{hand}/plum"
         assert request(url + "/save", dict(events=events))["count"] == 2
         assert request(saved)["saved"]
@@ -106,6 +119,8 @@ if __name__ == "__main__":
         opened = request(saved + "/open", {})
         url = "gesture-films/" + opened["job_id"]
         assert opened["manifest"]["events"] == events
+        if args.v2:
+            assert opened["manifest"]["pulls"] == manifest["pulls"]
         print("saved and reopened", flush=True)
         request(url + "/exports", dict(events=events, include_buds=True, keep_audio=True))
         wait("done")
@@ -129,6 +144,8 @@ if __name__ == "__main__":
         request(f"moments/{tea}/delete", {})
         after = request(url + "/manifest")
         assert after["available_ids"] == [words] and len(after["events"]) == 1
+        if args.v2:
+            assert after["pulls"] == []
         assert request(saved)["count"] == 1
         request(saved, method="DELETE")
         assert not request(saved)["saved"]

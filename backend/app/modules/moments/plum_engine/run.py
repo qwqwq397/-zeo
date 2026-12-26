@@ -39,7 +39,10 @@ def main(action):
     clip = Clip(data)
     if action == "analyze":
         from .detect import analyze
-        from .layout import build
+        if data.get("effect_version") == 2:
+            from .choreography import build
+        else:
+            from .layout import build
 
         automatic = data["mode"] == "auto"
         frames, notices = analyze(clip, automatic, progress)

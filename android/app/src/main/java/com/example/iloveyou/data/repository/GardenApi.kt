@@ -9,6 +9,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -30,7 +31,9 @@ fun JSONObject.words(key: String): List<String> {
 
 class GardenHttpError(val status: Int, message: String) : IOException(message)
 
-class GardenApi(val userId: Long, private val token: String, private val expired: () -> Unit) {
+class GardenApi(val userId: Long, private val token: AuthSession, private val expired: () -> Unit) {
+    val sessionActive: Boolean get() = token.sessionActive
+
     suspend fun get(path: String) = exchange(path) { readJson(it) }
 
     // Use the authenticated connection. No public model URL or persistent model cache.
@@ -158,7 +161,21 @@ class GardenApi(val userId: Long, private val token: String, private val expired
     internal fun mediaRange(
         id: Long, start: Long, count: Int, onConnect: (HttpURLConnection) -> Unit
     ): Pair<Long, ByteArray> {
-        val connection = authorizedConnection("media/$id")
+        return try {
+            token.authorized { access -> rangeRequest(access, id, start, count, onConnect) }
+        } catch (error: ApiError) {
+            if (error.status == 401) {
+                android.os.Handler(android.os.Looper.getMainLooper()).post { expired() }
+                throw IOException("登录已过期")
+            }
+            throw IOException("暂时无法预览短片，请稍后重试", error)
+        }
+    }
+
+    private fun rangeRequest(
+        access: String, id: Long, start: Long, count: Int, onConnect: (HttpURLConnection) -> Unit
+    ): Pair<Long, ByteArray> {
+        val connection = authorizedConnection("media/$id", access)
         try {
             val end = start + count - 1
             connection.readTimeout = 5000
@@ -166,10 +183,7 @@ class GardenApi(val userId: Long, private val token: String, private val expired
             connection.setRequestProperty("Range", "bytes=$start-$end")
             onConnect(connection)
             val status = connection.responseCode
-            if (status == 401) {
-                android.os.Handler(android.os.Looper.getMainLooper()).post { expired() }
-                throw IOException("登录已过期")
-            }
+            if (status == 401) throw ApiError(401)
             if (status != HttpURLConnection.HTTP_PARTIAL) throw IOException("暂时无法预览短片")
             val range = connection.getHeaderField("Content-Range").orEmpty()
             val total = range.substringAfter('/').toLongOrNull() ?: throw IOException("短片长度无效")
@@ -183,14 +197,14 @@ class GardenApi(val userId: Long, private val token: String, private val expired
         }
     }
 
-    private fun authorizedConnection(path: String): HttpURLConnection {
+    private fun authorizedConnection(path: String, access: String): HttpURLConnection {
         val url = URL(BuildConfig.API_BASE + "/api/v1/" + path)
         return (url.openConnection() as HttpURLConnection).apply {
             connectTimeout = 5000
             readTimeout = if (path.startsWith("film/")) 120000 else 45000
             instanceFollowRedirects = false
             useCaches = false
-            setRequestProperty("Authorization", "Bearer $token")
+            setRequestProperty("Authorization", "Bearer $access")
         }
     }
 
@@ -204,46 +218,54 @@ class GardenApi(val userId: Long, private val token: String, private val expired
         method: String = if (send == null) "GET" else "POST",
         receive: (HttpURLConnection) -> T
     ): T = withContext(Dispatchers.IO) {
-        val connection = authorizedConnection(path)
-        // Close active reads/writes on cancellation, not just after their socket timeout.
-        val closer = launch(start = CoroutineStart.UNDISPATCHED) {
-            try { awaitCancellation() } finally { connection.disconnect() }
-        }
         try {
-            ensureActive()
-            connection.requestMethod = method
-            if (send != null) {
-                connection.doOutput = true
-                send(connection)
+            token.authorized { access ->
+                ensureActive()
+                val connection = authorizedConnection(path, access)
+                val closer = launch(start = CoroutineStart.UNDISPATCHED) {
+                    try { awaitCancellation() } finally { connection.disconnect() }
+                }
+                try {
+                    connection.requestMethod = method
+                    if (send != null) {
+                        connection.doOutput = true
+                        send(connection)
+                    }
+                    val code = connection.responseCode
+                    if (code == 401) throw ApiError(401)
+                    if (code !in 200..299) throw serverError(connection, code)
+                    receive(connection)
+                } finally {
+                    closer.cancel()
+                    connection.disconnect()
+                }
             }
-            val code = connection.responseCode
-            if (code == 401) {
-                withContext(Dispatchers.Main) { expired() }
+        } catch (e: ApiError) {
+            if (e.status == 401) {
+                withContext(NonCancellable + Dispatchers.Main.immediate) { expired() }
                 throw GardenHttpError(401, "登录已过期")
             }
-            if (code !in 200..299) {
-                val message = connection.errorStream?.bufferedReader()?.use { reader ->
-                    runCatching { JSONObject(reader.readText()).optString("detail") }.getOrNull()
-                }
-                // Older servers include environment details in this storage error.
-                val detail = when {
-                    code == 503 && message?.contains("存储空间不足") == true ->
-                        "保存空间不足，请稍后再上传。原文件仍在你的设备上。"
-                    code == 429 -> "操作太快了，请稍等片刻再试。"
-                    message.isNullOrBlank() || message.startsWith("[") -> "这次没能完成，请稍后重试。"
-                    else -> message
-                }
-                throw GardenHttpError(code, detail)
-            }
-            receive(connection)
+            throw GardenHttpError(e.status, "登录状态暂时无法更新，请稍后重试")
         } catch (e: java.net.SocketTimeoutException) {
             throw IOException("等待超时，请检查网络后重试", e)
         } catch (e: java.net.ConnectException) {
             throw IOException("无法连接梅间，请检查网络后重试", e)
         } catch (e: JSONException) {
             throw IOException("暂时无法读取数据，请稍后重试", e)
-        } finally {
-            closer.cancel()
         }
+    }
+
+    private fun serverError(connection: HttpURLConnection, code: Int): GardenHttpError {
+        val message = connection.errorStream?.bufferedReader()?.use { reader ->
+            runCatching { JSONObject(reader.readText()).optString("detail") }.getOrNull()
+        }
+        val detail = when {
+            code == 503 && message?.contains("存储空间不足") == true ->
+                "保存空间不足，请稍后再上传。原文件仍在你的设备上。"
+            code == 429 -> "操作太快了，请稍等片刻再试。"
+            message.isNullOrBlank() || message.startsWith("[") -> "这次没能完成，请稍后重试。"
+            else -> message
+        }
+        return GardenHttpError(code, detail)
     }
 }

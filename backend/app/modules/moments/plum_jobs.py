@@ -73,14 +73,19 @@ class Choice(Input):
 
 class Selection(Input):
     video_moment_id: Id
-    items: list[Choice] = Field(min_length=1, max_length=30)
+    items: list[Choice] = Field(max_length=30)
     client_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,96}$")
-    mode: Literal["manual", "auto"] = "auto"
+    mode: Literal["manual", "auto", "flowers"] = "auto"
+    effect_version: int = Field(default=1, strict=True, ge=1, le=2)
     clip_start_ms: int = Field(default=0, strict=True, ge=0, le=86_400_000)
     duration_ms: int = Field(default=10000, strict=True, ge=300, le=10000)
 
     @model_validator(mode="after")
-    def distinct(self):
+    def validate_selection(self):
+        if self.mode == "flowers" and self.items:
+            raise ValueError("只看花迹时不能带入回忆")
+        if self.mode != "flowers" and not self.items:
+            raise ValueError("请选择至少一条回忆，或切换到只看花迹")
         if len({self.video_moment_id, *(i.moment_id for i in self.items)}) != 1 + len(self.items):
             raise ValueError("duplicate entry")
         return self
@@ -120,6 +125,10 @@ def snapshot(db, uid, rid, data):
     if not clip or source.media_type != "video" or not clip.mime.startswith("video/"):
         raise HTTPException(422, "请从一条视频点滴开始制作")
     spec = data.model_dump(exclude={"client_id"})
+    # Reuse hand tracking without reading any other posts. Keep this distinct
+    # from a normal film whose last authorized card was subsequently revoked.
+    if data.mode == "flowers":
+        spec.update(mode="auto", flowers_only=True)
     spec["version"] = version(source, clip)
     for item, (note, asset) in zip(spec["items"], records):
         if asset and (note.media_type != "image" or not asset.mime.startswith("image/")):
@@ -149,6 +158,12 @@ def refresh(db: Session, job: Job):
     return current
 
 
+def prune_pulls(timeline):
+    if "pulls" in timeline:
+        starts = {e["start_ms"] for e in timeline["original_events"] if e["gesture"] == "reveal"}
+        timeline["pulls"] = [p for p in timeline["pulls"] if p["start_ms"] in starts]
+
+
 def validate_sources(db, job: Job | SavedFilm, uid: int):
     spec = job.spec
     ids = [spec["video_moment_id"], *(item["moment_id"] for item in spec["items"])]
@@ -165,15 +180,18 @@ def validate_sources(db, job: Job | SavedFilm, uid: int):
         return None
     valid = [i for i in spec["items"] if i["moment_id"] in current and
              version(*current[i["moment_id"]], i["include_repair"]) == i["version"]]
-    if not valid:
+    if not valid and not (isinstance(job, Job) and spec.get("flowers_only") and not spec["items"]):
         return None
     if len(valid) != len(spec["items"]):
         job.spec = dict(spec, items=valid)
         if job.timeline:
             allowed = {i["moment_id"] for i in valid}
             timeline = dict(job.timeline, notice="部分回忆已变化，已移除，请检查排列后重新导出")
-            for key in ("events", "original_events"):
+            for key in ("events", "original_events", "suggestions"):
+                if key not in timeline:
+                    continue
                 timeline[key] = [e for e in timeline[key] if e["target_moment_id"] in allowed]
+            prune_pulls(timeline)
             job.timeline = timeline
         if isinstance(job, Job):
             job.video.unlink(missing_ok=True)
@@ -202,7 +220,8 @@ def check_capacity(db, login):
 @router.post("/relationships/{rid}/gesture-films", status_code=202)
 def create(rid: Annotated[int, Field(ge=1, le=2**63 - 1)], data: Selection, db: Database, session: CurrentSession):
     resume_change(db, session)
-    fingerprint = digest(data.model_dump())
+    # Preserve idempotency of in-flight 1.2.1 requests across the upgrade.
+    fingerprint = digest(data.model_dump(exclude={"effect_version"} if data.effect_version == 1 else set()))
     job = db.scalar(select(Job).where(Job.rid == rid, Job.session_id == session.id,
                                       Job.client_id == data.client_id))
     if job and refresh(db, job):
@@ -309,6 +328,11 @@ def save_edit(job_id: str, data: SaveEdit, db: Database, session: CurrentSession
     shown = {e["target_moment_id"] for e in events}
     spec = dict(job.spec, items=[i for i in job.spec["items"] if i["moment_id"] in shown])
     timeline = dict(job.timeline, original_events=events, events=events)
+    # An interactive copy must never include references to unused suggestions.
+    timeline.pop("suggestions", None)
+    prune_pulls(timeline)
+    if timeline.get("effect_version") == 2:
+        timeline["notice"] = ""
     source = spec["video_moment_id"]
     row = db.get(SavedFilm, source)
     if not row:

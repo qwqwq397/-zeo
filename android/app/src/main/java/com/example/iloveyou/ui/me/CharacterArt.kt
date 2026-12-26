@@ -9,6 +9,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
@@ -42,22 +43,42 @@ private fun shadow(c: Int, portion: Float = .23f) = mix(c, ink, portion)
 private fun light(c: Int, portion: Float = .25f) = mix(c, ivory, portion)
 private fun alpha(c: Int, fraction: Float) = ColorUtils.setAlphaComponent(c, (fraction * 255).toInt())
 private fun List<Color>.paint(index: Int) = getOrElse(index) { first() }.toArgb()
+private fun Int.opaque() = this or 0xFF000000.toInt()
+private fun Int?.offset() = (this ?: 0).coerceIn(-100, 100) / 100f
 
 /** A single joint system anchors all three drawings at the feet. Preferred width / height = 0.8. */
 @Composable
-fun CharacterArt(look: Look, modifier: Modifier = Modifier) {
+fun CharacterArt(look: Look, modifier: Modifier = Modifier) =
+    DrawFigure(look, modifier, closeUp = false)
+
+/** Use the exact same head geometry and styling in the mirror and the frame. */
+@Composable
+internal fun HeadStudy(look: Look, modifier: Modifier = Modifier) =
+    DrawFigure(look, modifier.clipToBounds(), closeUp = true)
+
+@Composable
+private fun DrawFigure(look: Look, modifier: Modifier, closeUp: Boolean) {
+    // Static SVG strings are shared across redraws. Each dynamic curve replaces its predecessor.
     val paths = remember { mutableMapOf<String, Path>() }
+    val locks = remember(look.locks, look.hat, look.style) {
+        look.locks?.let { CutLines(it, look.hat >= 2, look.style == "chibi") }
+    }
+    val outline = remember(look.fine, look.face, look.style) {
+        look.fine?.let { faceOutline(it, look.face, look.style == "manga") }
+    }
     Canvas(modifier) {
         val w = size.width
         val h = size.height
-        drawIntoCanvas { Figure(it.nativeCanvas, look, paths).draw(w, h) }
+        drawIntoCanvas { Figure(it.nativeCanvas, look, paths, locks, outline).draw(w, h, closeUp) }
     }
 }
 
 private class Figure(
     val canvas: Surface,
     val look: Look,
-    val paths: MutableMap<String, Path>
+    val paths: MutableMap<String, Path>,
+    val locks: CutLines?,
+    val outline: Path?
 ) {
     private val manga = look.style == "manga"
     private val chibi = look.style == "chibi"
@@ -71,10 +92,12 @@ private class Figure(
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
-    private val hair = HairPalette.paint(look.hairColor)
-    private val skin = SkinPalette.paint(look.skin)
+    private val detail = look.fine
+    private val eyeX = 37f + detail?.eyeGap.offset() * 6.5f
+    private val hair = look.hairRgb?.opaque() ?: HairPalette.paint(look.hairColor)
+    private val skin = look.skinRgb?.opaque() ?: SkinPalette.paint(look.skin)
     private val cheek = mix(skin, 0xFFDE574C.toInt(), .52f)
-    private val cloth = ClothPalette.paint(look.color)
+    private val cloth = look.topRgb?.opaque() ?: ClothPalette.paint(look.color)
     private val pants = ClothPalette.paint(look.pantsColor)
     private val coat = when (look.jacket) {
         1 -> 0xFF446D95.toInt()
@@ -82,7 +105,9 @@ private class Figure(
         3 -> pants
         else -> cloth
     }
-    private val trim = if (look.color in listOf(2, 6, 8, 9)) shadow(cloth, .64f) else ivory
+    private val trim = if (look.topRgb != null) {
+        if (ColorUtils.calculateLuminance(cloth) > .47) shadow(cloth, .72f) else ivory
+    } else if (look.color in listOf(2, 6, 8, 9)) shadow(cloth, .64f) else ivory
     private val belt = mix(pants, gold, .75f)
     private val edge = if (manga) ink else alpha(ink, .46f)
 
@@ -102,10 +127,12 @@ private class Figure(
         fill(data, tone)
         line(data, outline, weight)
     }
-    private fun wash(data: String, a: Int, b: Int, y0: Float, y1: Float) {
+    private fun wash(data: String, a: Int, b: Int, y0: Float, y1: Float) =
+        wash(shape(data), a, b, y0, y1)
+    private fun wash(data: Path, a: Int, b: Int, y0: Float, y1: Float) {
         val p = paint(snow)
         p.shader = LinearGradient(-35f, y0, 50f, y1, a, b, Shader.TileMode.CLAMP)
-        canvas.drawPath(shape(data), p)
+        canvas.drawPath(data, p)
         p.shader = null
     }
     private fun oval(x: Float, y: Float, rx: Float, ry: Float, tone: Int, width: Float = 0f) =
@@ -145,7 +172,7 @@ private class Figure(
         }
     }
 
-    fun draw(width: Float, height: Float) {
+    fun draw(width: Float, height: Float, closeUp: Boolean) {
         if (width <= 0f || height <= 0f) return
         val scale = minOf(width / 368f, height / 480f)
         val heightScale = when {
@@ -165,22 +192,28 @@ private class Figure(
             else -> .842f
         }
         val tilt = if (look.prop == "book") -3f else 2f
-        layer(width / 2f, height - 13f * scale, sx = scale, sy = scale) {
-            oval(0f, 0f, 100f * breadth, 10f, 0x252D2129)
-            oval(0f, 0f, 61f * breadth, 6f, 0x162D2129)
-            canvas.translate(0f, -240f * heightScale)
-            if (!emoji) layer(angle = tilt, sx = headSize, sy = headSize) { backHair() }
+        val headWidth = if (emoji) headSize else headSize * (1f + detail?.faceWidth.offset() * .112f)
+        val zoom = if (closeUp) minOf(width / 291f, height / 260f) / headSize else scale
+        val bottom = if (closeUp) height * .5f + 80f * headSize * zoom else height - 13f * scale
+        layer(width / 2f, bottom, sx = zoom, sy = zoom) {
+            if (!closeUp) {
+                oval(0f, 0f, 100f * breadth, 10f, 0x252D2129)
+                oval(0f, 0f, 61f * breadth, 6f, 0x162D2129)
+                canvas.translate(0f, -240f * heightScale)
+            }
+            if (!emoji) layer(angle = tilt, sx = headWidth, sy = headSize) { backHair() }
             layer(sx = breadth, sy = heightScale) {
-                legs()
+                if (!closeUp) legs()
                 clothes()
-                arms()
+                arms(breadth)
+                if (look.motif.length == 64) embroidery(breadth, heightScale)
                 // Keep the lens and book upright when a short character has a broad torso.
                 canvas.save()
                 canvas.scale(1f, (breadth / heightScale).coerceIn(.89f, 1.48f), 0f, 72f)
                 objects()
                 canvas.restore()
             }
-            layer(angle = tilt, sx = headSize, sy = headSize) {
+            layer(angle = tilt, sx = headWidth, sy = headSize) {
                 if (emoji) {
                     val p = paint(ink)
                     p.textSize = 168f
@@ -333,10 +366,41 @@ private class Figure(
         }
     }
 
-    private fun arms() {
+    /** 8 by 8 user stitches. Camera straps leave a smaller, off-centre pocket available. */
+    private fun embroidery(breadth: Float, heightScale: Float) {
+        if ('1' !in look.motif) return
+        val small = look.prop == "camera" || look.jacket in 1..3
+        val x = if (!small) 0f else if (look.prop == "book") 36f else -36f
+        val y = if (look.prop == "camera") 34f else 63f
+        val size = if (small) 2.9f else 4.6f
+        val backing = if (ColorUtils.calculateLuminance(coat) < .38) ivory else ink
+        val thread = if (backing == ivory) ink else ivory
+        layer(x, y, sx = size, sy = size * (breadth / heightScale).coerceIn(.72f, 1.37f)) {
+            canvas.drawRoundRect(-4.8f, -4.8f, 4.8f, 4.8f, .95f, .95f, paint(backing))
+            canvas.drawRoundRect(-4.8f, -4.8f, 4.8f, 4.8f, .95f, .95f, paint(gold, .38f))
+            look.motif.forEachIndexed { i, value ->
+                if (value == '1') {
+                    val col = i % 8 - 4f
+                    val row = i / 8 - 4f
+                    canvas.drawRoundRect(col, row, col + 1.03f, row + 1.03f, .08f, .08f, paint(thread))
+                }
+            }
+        }
+    }
+
+    private fun arms(breadth: Float) {
         val robe = look.top == 3 && look.jacket == 0
         val sleeve = if (look.jacket == 3) ivory else coat
         mirror { left ->
+            val holding = (left && look.prop == "book") || (!left && look.prop == "coffee")
+            val waving = look.pose == 1 && left == (look.prop == "coffee")
+            if (!holding && (waving || look.pose == 2)) {
+                // Keep the shoulder fixed and fit the fingertips inside the shared portrait.
+                layer(x = 48f, sx = (1.1f / breadth).coerceIn(.75f, 1.1f)) {
+                    if (waving) wave(sleeve, robe) else reach(sleeve, robe)
+                }
+                return@mirror
+            }
             val shape = if (robe)
                 "M51 8 Q73 17 101 80 L111 110 Q84 122 66 119 L58 91 L51 47"
             else "M51 8 C71 13 74 33 76 41 L94 93 L68 104 L53 67 L43 41"
@@ -351,7 +415,7 @@ private class Figure(
                     line("M56 17 Q66 19 79 69", if (look.jacket == 3) coat else trim, 5f)
                 line("M71 96 L93 88", light(sleeve), 2f)
             }
-            if (!((left && look.prop == "book") || (!left && look.prop == "coffee"))) {
+            if (!holding) {
                 layer(81f, if (robe) 101f else 104f, -11f) {
                     if (chibi || emoji) canvas.scale(1f, 1.49f)
                     piece("M-10 -5 Q0 -9 10 -6 L10 4 C9 19 -8 18 -10 7 L-14 1 Q-15 -6 -10 -5Z", skin)
@@ -359,6 +423,35 @@ private class Figure(
                 }
             }
         }
+    }
+
+    private fun wave(sleeve: Int, robe: Boolean) {
+        piece("M-5 6 Q10 -3 25 20 L34 32 L46 3 L74 7 Q70 60 51 71 Q36 80 20 64 L-2 43Z", sleeve)
+        fill("M30 38 L17 26 Q21 47 39 53 L50 42Z", shadow(sleeve))
+        if (robe) {
+            piece("M8 37 L36 34 L70 36 L69 90 Q43 106 6 92Z", sleeve)
+            line("M18 83 Q39 94 65 81", gold, 4f)
+            plum(44f, 61f, .82f, ivory)
+        }
+        piece("M45 1 L77 5 L75 20 L40 16Z", shadow(sleeve, .41f))
+        line("M46 12 L72 15", if (robe) gold else light(sleeve), 3f)
+        layer(61f, 4f, 12f, sy = if (chibi || emoji) 1.35f else 1f) {
+            piece("M-8 0 L-10 -9 L-19 -18 Q-23 -26 -16 -24 L-10 -19 L-11 -34 Q-10 -40 -6 -37 L-4 -24 L-2 -40 Q1 -44 4 -39 L4 -24 L8 -36 Q13 -38 13 -32 L10 -20 L15 -28 Q19 -30 19 -24 L15 -8 L9 0Z", skin)
+            line("M-9 -14 Q-2 -15 2 -9", cheek, 2f)
+        }
+    }
+
+    private fun reach(sleeve: Int, robe: Boolean) {
+        piece("M-4 10 Q9 6 31 19 L70 29 L61 58 L19 50 L-3 42Z", sleeve)
+        if (robe) {
+            piece("M6 38 L65 42 L59 88 Q38 98 5 88Z", sleeve)
+            line("M9 77 Q38 87 59 77", gold, 4f)
+            plum(42f, 61f, .68f, ivory)
+        }
+        piece("M58 24 L73 28 L65 60 L51 58Z", shadow(sleeve, .41f))
+        line("M62 31 L57 51", if (robe) gold else light(sleeve), 3f)
+        piece("M71 33 Q87 12 89 22 L86 31 Q105 29 97 38 Q99 51 85 52 L67 51Z", skin)
+        line("M85 33 L80 40 M88 40 L96 39", cheek, 2.5f)
     }
 
     private fun objects() {
@@ -393,6 +486,15 @@ private class Figure(
     }
 
     private fun backHair() {
+        if (locks != null) {
+            wash(locks.back, hair, shadow(hair, .44f), -95f, 100f)
+            canvas.drawPath(locks.back, paint(edge, line))
+            val clip = canvas.save()
+            canvas.clipPath(locks.back)
+            canvas.drawPath(locks.strands, paint(light(hair, .17f), 4f))
+            canvas.restoreToCount(clip)
+            return
+        }
         when (look.hair) {
             1 -> {
                 piece("M-91 -82 Q-97 -14 -108 -2 Q-85 24 -15 17 L72 22 Q96 22 105 5 L93 -85 Z", hair)
@@ -423,37 +525,75 @@ private class Figure(
     }
 
     private fun face() {
-        val contour = when (look.face) {
+        val contour = outline ?: shape(when (look.face) {
             1 -> "M-83 -71 C-88 0 -47 9 0 10 C47 9 88 0 83 -71 Q80 -145 0 -149 Q-80 -145 -83 -71Z"
             2 -> "M-81 -83 Q-83 -35 -64 -22 C-51 -10 -15 12 0 14 C15 12 51 -10 64 -22 Q83 -35 81 -83 Q73 -150 0 -150 Q-73 -150 -81 -83Z"
             3 -> "M-85 -81 L-80 -28 Q-77 5 -36 8 L34 8 Q77 5 80 -28 L85 -81 Q83 -148 0 -148 Q-83 -148 -85 -81Z"
             else -> if (manga) "M-81 -90 L-75 -41 Q-70 -13 0 15 Q70 -13 75 -41 L81 -90 Q70 -151 0 -151 Q-70 -151 -81 -90Z"
                 else "M-82 -79 C-85 -17 -46 5 0 11 C46 5 85 -17 82 -79 Q79 -149 0 -150 Q-79 -149 -82 -79Z"
-        }
+        })
         mirror {
             oval(82f, -49f, 15f, 19f, skin)
             oval(82f, -49f, 15f, 19f, edge, line)
             line("M83 -55 Q95 -61 87 -43", cheek, 4f)
         }
         wash(contour, light(skin, .13f), skin, -99f, -38f)
-        line(contour, if (manga) ink else alpha(shadow(skin, .5f), .7f))
+        canvas.drawPath(contour, paint(if (manga) ink else alpha(shadow(skin, .5f), .7f), line))
         val checkpoint = canvas.save()
-        canvas.clipPath(shape(contour))
+        canvas.clipPath(contour)
         fill("M-85 -102 Q-67 -19 -43 -12 Q-69 -17 -89 -29Z", alpha(shadow(skin, .52f), .25f))
-        if (look.hair < 6) {
+        if (locks != null) {
+            layer(y = 5f) { canvas.drawPath(locks.front, paint(alpha(cheek, .22f))) }
+        } else if (look.hair < 6) {
             fill("M-83 -136 L80 -136 L86 -64 Q69 -70 58 -91 Q44 -82 27 -82 L36 -98 Q4 -78 -28 -77 L-17 -94 Q-49 -69 -72 -67 L-81 -45Z", alpha(cheek, .18f))
         }
         canvas.restoreToCount(checkpoint)
         mirror { left ->
             oval(54f, -29f, 15f, if (chibi) 7f else 5f, alpha(cheek, .66f))
             if (!chibi) line("M49 -29 L51 -33 M56 -29 L58 -33 M63 -29 L65 -33", cheek, 1.8f)
-            layer(x = 37f, y = if (chibi) -48f else -52f) { eye(left) }
+            layer(x = eyeX, y = if (chibi) -48f else -52f) {
+                val size = 1f + detail?.eyeSize.offset() * .197f
+                val opening = size * (1f + detail?.eyeOpen.offset() * .29f)
+                layer(angle = detail?.eyeTilt.offset() * -14f, sx = size, sy = opening) { eye(left) }
+                val clearance = if (opening > 1f) (opening - 1f) * -10f else 0f
+                layer(y = clearance - detail?.browHeight.offset() * 6f,
+                    angle = detail?.browTilt.offset() * -15f, sx = 1f + (size - 1f) * .66f) {
+                    brow()
+                }
+            }
         }
-        if (!chibi) {
-            if (manga) line("M-1 -49 L-6 -33 L0 -30", shadow(skin, .44f), 2.2f)
-            else fill("M0 -43 L-5 -32 Q0 -28 4 -32Z", cheek)
-            line("M1 -36 L3 -33", alpha(snow, .67f), 2f)
+        if (detail != null) {
+            val noseScale = if (chibi) .67f else 1f
+            val tip = -32f + 5f * detail.noseLength.offset()
+            layer(y = tip, sx = noseScale * (1f + .49f * detail.noseWidth.offset()), sy = noseScale) {
+                val tint = shadow(skin, .47f)
+                if (manga) {
+                    line("M-1 -15 L-6 -1 Q-3 3 0 2", tint, 2.2f)
+                    line("M4 1 L6 0", tint, 1.8f)
+                } else {
+                    fill("M0 -10 L-7 0 Q-1 5 7 0 L4 -1 Q1 -2 0 -10Z", alpha(cheek, .75f))
+                    line("M-5 0 Q0 4 5 0", alpha(tint, .79f), 1.75f)
+                }
+                line("M1 -4 L3 -1", alpha(snow, .68f), 2f)
+            }
+            layer(y = -16f + 2f * detail.chin.offset(),
+                sx = 1f + .36f * detail.mouthWidth.offset(), sy = 1f + .37f * detail.lip.offset()) {
+                canvas.translate(0f, 16f)
+                mouth()
+            }
+        } else {
+            if (!chibi) classicNose()
+            mouth()
         }
+    }
+
+    private fun classicNose() {
+        if (manga) line("M-1 -49 L-6 -33 L0 -30", shadow(skin, .44f), 2.2f)
+        else fill("M0 -43 L-5 -32 Q0 -28 4 -32Z", cheek)
+        line("M1 -36 L3 -33", alpha(snow, .67f), 2f)
+    }
+
+    private fun mouth() {
         when (look.expression) {
             1 -> {
                 piece("M-14 -23 Q0 -20 14 -23 C10 -1 -10 -1 -14 -23Z", ink, shadow(skin, .65f), 2f)
@@ -468,7 +608,6 @@ private class Figure(
     }
 
     private fun eye(left: Boolean) {
-        val brow = shadow(hair, .54f)
         if (look.expression == 2 && left) {
             line("M-14 0 Q-6 -11 13 -1 L18 -3", ink, 5.5f)
         } else if (chibi) {
@@ -513,6 +652,10 @@ private class Figure(
                 }
             }
         }
+    }
+
+    private fun brow() {
+        val brow = shadow(hair, .54f)
         when (look.brows) {
             1 -> line("M-14 -25 Q-4 -36 13 -24", brow, 4.8f)
             2 -> line("M-14 -21 L10 -30 L17 -27", brow, 5f)
@@ -522,6 +665,16 @@ private class Figure(
     }
 
     private fun fringe() {
+        if (locks != null) {
+            wash(locks.front, light(hair, .09f), shadow(hair, .18f), -165f, -68f)
+            canvas.drawPath(locks.front, paint(edge, line))
+            val clip = canvas.save()
+            canvas.clipPath(locks.front)
+            canvas.drawPath(locks.parting, paint(shadow(hair, if (manga) .71f else .39f), 2.6f))
+            canvas.drawPath(locks.highlights, paint(light(hair, if (manga) .35f else .22f), 7f))
+            canvas.restoreToCount(clip)
+            return
+        }
         if (look.hair == 7) return
         val shape = when (look.hair) {
             1 -> "M-86 -21 C-111 -100 -78 -164 -4 -164 Q93 -165 95 -71 L86 -18 L70 -91 Q45 -82 3 -87 L-5 -107 L-10 -87 Q-65 -86 -67 -92 L-75 -36Z"
@@ -564,7 +717,7 @@ private class Figure(
         if (look.glasses !in 1..3) return
         val y = if (chibi) -47f else -51f
         val rim = if (look.glasses == 3) ink else mix(ink, hair, .35f)
-        layer(y = y) {
+        layer(y = y, sx = 1f + detail?.eyeGap.offset() * .09f) {
             line("M-12 -3 Q0 -11 12 -3 M-64 -4 L-88 -12 M64 -4 L88 -12", rim, 4f)
             mirror {
                 val path = "M10 -13 Q12 -22 37 -22 Q62 -22 65 -15 Q67 0 61 15 Q57 24 27 20 Q10 18 10 -13Z"

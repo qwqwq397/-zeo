@@ -10,6 +10,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.*
@@ -19,15 +20,27 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
 import com.example.iloveyou.R
 import com.example.iloveyou.BuildConfig
+import com.example.iloveyou.data.repository.words
 import com.example.iloveyou.ui.components.*
 import com.example.iloveyou.ui.theme.*
 import com.example.iloveyou.viewmodel.SessionViewModel
+import com.example.iloveyou.viewmodel.ChatTool
+import com.example.iloveyou.viewmodel.agentDraft
 
 @Composable
 fun AgentScreen(model: SessionViewModel) {
     val items = model.chatHistory
     val state = rememberLazyListState()
     var confirm by remember { mutableStateOf(false) }
+    val rid = model.selectedId
+    val input = model.chatInput
+    val canInteract = !model.sending && model.savingSuggestion == null
+    var editing by rememberSaveable(model.account?.id, rid) { mutableStateOf<String?>(null) }
+    var choosing by rememberSaveable(model.account?.id, rid) { mutableStateOf(false) }
+    val draft = editing?.let { model.agentDrafts[it] }
+    val conflicts = remember(model.garden, choosing, input.tool, draft?.tool) {
+        if (choosing || input.tool == ChatTool.Repair || draft?.tool == ChatTool.Repair) model.conflicts else emptyMap()
+    }
     LaunchedEffect(Unit) { model.chat() }
     val viewportHeight by remember { derivedStateOf { state.layoutInfo.viewportSize.height } }
     LaunchedEffect(items, model.sending, viewportHeight) {
@@ -48,6 +61,7 @@ fun AgentScreen(model: SessionViewModel) {
                         Text("见字如晤", fontFamily = BrushFont, fontSize = 32.sp, color = Ink)
                         Text("想说的话，在这里慢慢说。", fontSize = 14.sp, color = Ink)
                         Text(when (model.provider) {
+                            "服务器 Qwen" -> "千问 · 服务器对话"
                             "DeepSeek" -> "DeepSeek · 在线对话"
                             "本机 Qwen" -> "Qwen 3 · 本机对话"
                             else -> if (BuildConfig.BUILD_TYPE == "beta") "预设回应 · 需联网" else "本地陪伴 · 离线回应"
@@ -58,12 +72,33 @@ fun AgentScreen(model: SessionViewModel) {
             }
             items(items) { row ->
                 val mine = row.optString("role") == "user"
-                Bubble(row.optString("text"), mine, if (mine) "" else row.optString("source"), bird = true)
+                val target = model.items.find { it.id == row.optLong("relationship_id") }
+                Column {
+                    val footer = if (mine) "" else listOfNotNull(row.optString("source"), target?.name)
+                        .joinToString(" · ")
+                    Bubble(row.optString("text"), mine, footer, bird = true)
+                    if (!mine) {
+                        val sources = remember(row) { row.words("sources") }
+                        if (sources.isNotEmpty()) Text("参考 · " + sources.joinToString("、"),
+                            Modifier.padding(start = 52.dp, top = 4.dp, end = 8.dp), color = Pine, fontSize = 12.sp)
+                        val suggestion = remember(row) { row.agentDraft() }
+                        if (suggestion != null) SuggestionCard(
+                            suggestion, target?.name, suggestion.rid == rid && suggestion.tool in model.chatTools,
+                            suggestion.id in model.savedSuggestions, canInteract
+                        ) {
+                            if (model.selectedId == suggestion.rid) {
+                                model.agentDrafts.putIfAbsent(suggestion.id, suggestion)
+                                editing = suggestion.id
+                            }
+                        }
+                    }
+                }
             }
             if (model.sending) item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     PlumBuddy(Modifier.size(44.dp))
-                    Text("  正在整理…", color = Quiet)
+                    Text(if (model.provider == "服务器 Qwen" && input.tool != ChatTool.Recall)
+                        "  梅团正在想，可能需要十几秒…" else "  正在整理…", color = Quiet)
                 }
             }
             if (items.isEmpty() && !model.sending) item {
@@ -82,21 +117,29 @@ fun AgentScreen(model: SessionViewModel) {
         if (model.chatStatus.isNotEmpty()) {
             TextButton({ model.chat() }) { Text(model.chatStatus + " · 刷新") }
         }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(when {
-                model.provider == "DeepSeek" -> "发送内容和最近对话将交给 DeepSeek"
-                BuildConfig.BUILD_TYPE == "beta" -> "对话保存在服务器上，只有你能在这里查看和清空。"
-                else -> "切换对象后也可以继续这段对话"
-            },
-                Modifier.weight(1f), fontSize = 12.sp, color = Quiet)
-            if (items.isNotEmpty()) IconButton({ confirm = true }, enabled = !model.sending) {
-                Icon(Icons.Outlined.DeleteOutline, "清空对话", tint = Quiet, modifier = Modifier.size(21.dp))
+        ToolBar(model, canInteract, input.momentId?.let { conflicts[it] }, { confirm = true }, { choosing = true })
+        val placeholder = when (input.tool) {
+            ChatTool.Auto -> "告诉梅团…"
+            ChatTool.Recall -> "例如，海边、最近的美好"
+            ChatTool.Practice -> "你想练习什么？"
+            ChatTool.Repair -> "后来发生了什么？你们有什么新约定？"
+        }
+        key(model.account?.id, rid) {
+            SendBar(input.text, { model.typeChat(rid, it) }, placeholder, canInteract,
+                canSend = input.canSend(rid, model.chatTools, conflicts.keys)) {
+                if (model.selectedId == rid && input == model.chatInput) model.chat("send")
             }
         }
-        SendBar(model.chatDraft, { model.chatDraft = it }, "告诉梅团…", !model.sending) { model.chat("send") }
     }
+    if (choosing) ConflictPicker(model, conflicts.values.toList(), { choosing = false }) { id ->
+        model.chooseTool(rid, ChatTool.Repair, id)
+        choosing = false
+    }
+    if (draft != null && draft.rid == rid) SuggestionEditor(
+        model, draft, draft.momentId?.let { conflicts[it] }
+    ) { editing = null }
     if (confirm) AlertDialog(onDismissRequest = { confirm = false },
-        title = { Text("清空和梅团的对话？") }, text = { Text("这个账号和梅团的所有对话都会删除，清空后无法恢复。") },
+        title = { Text("清空和梅团的对话？") }, text = { Text("这个账号的全部对话、摘录和建议草稿都会删除。已保存的练习和和解会保留。") },
         dismissButton = { TextButton({ confirm = false }) { Text("取消") } },
         confirmButton = { Button({ model.chat("clear"); confirm = false }) { Text("清空") } })
 }
@@ -120,13 +163,16 @@ internal fun Bubble(text: String, mine: Boolean, footer: String = "", bird: Bool
 }
 
 @Composable
-internal fun SendBar(value: String, change: (String) -> Unit, placeholder: String, enabled: Boolean, send: () -> Unit) {
+internal fun SendBar(
+    value: String, change: (String) -> Unit, placeholder: String, enabled: Boolean,
+    canSend: Boolean = value.isNotBlank(), send: () -> Unit
+) {
     Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         OutlinedTextField(value, { if (it.length <= 3000) change(it) }, Modifier.weight(1f),
             maxLines = 4, enabled = enabled, shape = RoundedCornerShape(25.dp), placeholder = { Text(placeholder) },
             colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = Rule, unfocusedContainerColor = Milk))
-        FilledIconButton(send, Modifier.size(48.dp), enabled = enabled && value.isNotBlank()) {
+        FilledIconButton(send, Modifier.size(48.dp), enabled = enabled && canSend) {
             Icon(Icons.AutoMirrored.Filled.Send, "发送")
         }
     }

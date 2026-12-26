@@ -38,8 +38,6 @@ import java.io.IOException
 import kotlinx.coroutines.*
 import kotlin.math.*
 
-internal data class FacePoint(val x:Float,val y:Float)
-internal typealias Mesh = List<FacePoint>
 private data class Scan(val bitmap:Bitmap, val faces: List<Mesh>)
 @Serializable
 internal data class PhotoLook(val look:Look, val defaults:List<String>, val elapsed:Long)
@@ -98,19 +96,26 @@ private fun crop(photo:Bitmap, points:Mesh, extent:Float, below:Float):Pair<Bitm
 }
 
 // Re-detecting after cropping could select a neighbour in a close group portrait.
-internal suspend fun makeSelectedLook(context:Context,photo:Bitmap,points:Mesh,seed:Look) = withContext(photoQueue) {
+internal suspend fun makeSelectedLook(
+    context: Context, photo: Bitmap, points: Mesh, seed: Look, otherFaces: List<Mesh> = emptyList()
+) = withContext(photoQueue) {
     val begin = SystemClock.elapsedRealtime()
-    val (region, local) = crop(photo, points, .85f, 1.1f)
+    val (region, local) = crop(photo, points, .91f, 1.14f)
     try {
         ensureActive()
-        appearance(context, region, local, seed, begin)
+        val dx = local[1].x - points[1].x
+        val dy = local[1].y - points[1].y
+        val nearby = otherFaces.map { mesh -> mesh.map { FacePoint(it.x + dx, it.y + dy) } }
+        appearance(context, region, local, seed, begin, nearby)
     } finally {
         if (region !== photo) region.recycle()
     }
 }
 
 // Selfie multiclass IDs are 0 background, 1 hair, 2 body, 3 face, 4 clothes, 5 accessories.
-private fun appearance(context:Context, photo:Bitmap, points:Mesh, seed:Look, start:Long):PhotoLook {
+private suspend fun appearance(
+    context: Context, photo: Bitmap, points: Mesh, seed: Look, start: Long, nearby: List<Mesh> = emptyList()
+): PhotoLook {
     val opts=ImageSegmenter.ImageSegmenterOptions.builder().setOutputCategoryMask(true)
         .setOutputConfidenceMasks(false)
         .setBaseOptions(BaseOptions.builder().setModelAssetPath("selfie_multiclass.tflite").build()).build()
@@ -124,71 +129,61 @@ private fun appearance(context:Context, photo:Bitmap, points:Mesh, seed:Look, st
             }
         }
     }
-    val rgb=IntArray(w*h)
+    currentCoroutineContext().ensureActive()
+    val rgb = IntArray(w*h)
     photo.getPixels(rgb,0,w,0,0,w,h)
-    fun distance(i:Int,j:Int)=hypot(points[i].x-points[j].x,points[i].y-points[j].y).coerceAtLeast(1f)
-    val width=distance(234,454)
-    val ratio=width/distance(10,152)
-    val jaw=distance(172,397)/width
-    val eye=(distance(159,145)/distance(33,133)+distance(386,374)/distance(362,263))/2
-    val center=(points[234].x+points[454].x)*.5f
-    val top=points[10].y
-    val chin=points[152].y
-    val hist=Array(5){ Array(3){IntArray(256)} }
-    val counts=IntArray(5)
-    var longHair=0
-    var above=0
-    var temples=0
-    for (y in 0 until h step 2) for(x in 0 until w step 2){
-        val i=y*w+x
-        val k=labels[i].toInt()
-        if (k!=1 && k!=3 && k!=4)continue
-        if (k==4 && (y < chin-.2f*width || y > chin+1.1f*width))continue
-        if (k==3 && (y < top-.12f*width || y > chin+.08f*width))continue
-        val dx=abs(x-center)/width
-        if(dx>(if(k==3) .48f else .88f))continue
-        if(k==1){
-            if(y>chin+.06f*width)longHair++
-            if(y<top-.27f*width)above++
-            if(y>top && dx>.42f)temples++
-        }
-        val c=rgb[i]
-        for(channel in 0..2)hist[k][channel][(c shr (16-channel*8)) and 255]++
-        counts[k]++
-    }
-    fun nearest(type:Int, palette:List<Color>, fallback:Int):Int {
-        if(counts[type]<24)return fallback
-        val target=hist[type].map { channel ->
-            var n=0
-            channel.indices.first { n+=channel[it]; n*2>=counts[type] }
-        }
-        return palette.indices.minBy { j->
-            val c=palette[j].toArgb()
-            (0..2).sumOf { k->
-                val d=target[k]-((c shr (16-8*k)) and 255)
+    val sample = measurePhoto(points, w, h, rgb, labels, nearby)
+    val look = seed.fit(sample)
+    return PhotoLook(look, sample.missing, SystemClock.elapsedRealtime() - start)
+}
+
+// The nearest swatches and preset numbers provide a fallback for the basic style controls.
+// Rendering v2 uses the actual RGB values, individual curves and proportions.
+internal fun Look.fit(sample: MeasuredLook): Look {
+    fun nearest(target: Int?, palette: List<Color>, fallback: Int): Int {
+        if (target == null) return fallback
+        return palette.indices.minBy { j ->
+            val c = palette[j].toArgb()
+            (0..2).sumOf { k ->
+                val d = ((target ushr (8*k)) and 255) - ((c ushr (8*k)) and 255)
                 d*d
             }
         }
     }
-    val missing=mutableListOf<String>()
-    val hair=when {
-        counts[1]<24->{missing.add("发型与发色");seed.hair}
-        longHair>counts[1]*.15->2
-        longHair>counts[1]*.04->1
-        above>counts[1]*.3->3
-        temples>counts[1]*.35->4
-        counts[1]<counts[3]*.12->6
-        else->0
+    val cut = sample.locks
+    val details = sample.fine
+    val hairPreset = when {
+        cut == null -> hair
+        cut.left.drop(5).any { it > 0 } || cut.right.drop(5).any { it > 0 } -> 2
+        cut.left.drop(3).any { it > 0 } || cut.right.drop(3).any { it > 0 } -> 1
+        cut.crown > 76 -> 3
+        cut.crown < 12 -> 6
+        else -> 0
     }
-    if(counts[3]<24)missing.add("肤色")
-    if(counts[4]<24)missing.add("上衣颜色")
-    val look=seed.copy(style="illustration",face=when { jaw>.88f->3; ratio>.88f->1; jaw<.72f->2;else->0 },
-        eyes=when {eye>.37f->1;eye<.24f->2;points[33].y>points[133].y+.025f*width->3;else->0},
-        brows=when {distance(105,66)/width>.14f->0;points[70].y<points[107].y-.03f*width->2;else->1},
-        expression=if(distance(13,14)>.046f*width)1 else 0, hair=hair, hat=0,
-        skin=nearest(3,SkinPalette,seed.skin),hairColor=nearest(1,HairPalette,seed.hairColor),
-        color=nearest(4,ClothPalette,seed.color),top=0,jacket=0)
-    return PhotoLook(look,missing,SystemClock.elapsedRealtime()-start)
+    return copy(
+        version = 2, style = "illustration", fine = details, locks = cut ?: locks,
+        face = when {
+            details.jaw > 64 -> 3
+            details.faceWidth > 41 -> 1
+            details.jaw < -55 -> 2
+            else -> 0
+        },
+        eyes = when {
+            details.eyeOpen > 43 -> 1
+            details.eyeOpen < -59 -> 2
+            details.eyeTilt < -56 -> 3
+            else -> 0
+        },
+        brows = when {
+            details.browTilt > 45 -> 2
+            details.browHeight > 22 -> 1
+            else -> 0
+        },
+        expression = if (sample.openMouth) 1 else 0, hair = hairPreset,
+        skin = nearest(sample.skin, SkinPalette, skin), skinRgb = sample.skin ?: skinRgb,
+        hairColor = nearest(sample.hair, HairPalette, hairColor), hairRgb = sample.hair ?: hairRgb,
+        color = nearest(sample.cloth, ClothPalette, color), topRgb = sample.cloth ?: topRgb
+    )
 }
 
 private val photoQueue=Dispatchers.Default.limitedParallelism(1)
@@ -208,6 +203,7 @@ fun PhotoMaker(seed:Look,onClose:()->Unit,onSelect:(Look)->Unit) {
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     var style by rememberSaveable { mutableStateOf("illustration") }
+    var keepColor by rememberSaveable { mutableStateOf(false) }
     fun process(block:suspend ()->Unit){
         if(busy)return
         busy=true
@@ -222,7 +218,7 @@ fun PhotoMaker(seed:Look,onClose:()->Unit,onSelect:(Look)->Unit) {
     }
     val picker=rememberLauncherForActivityResult(PickVisualMedia()){ uri ->
         if(uri!=null)process {
-            preview=null;scan=null
+            preview=null;scan=null;keepColor=false
             val begin=SystemClock.elapsedRealtime()
             val bitmap=selectedBitmap(context,uri)
             val faces=withContext(photoQueue){meshes(context,bitmap)}
@@ -252,28 +248,45 @@ fun PhotoMaker(seed:Look,onClose:()->Unit,onSelect:(Look)->Unit) {
                             Image(thumb.asImageBitmap(),"选择第 ${i+1} 位",
                                 Modifier.size(83.dp).clip(RoundedCornerShape(14.dp)).clickable(!busy){
                                     process {
-                                        preview=makeSelectedLook(context,frame.bitmap,face,seed)
+                                        preview = makeSelectedLook(
+                                            context, frame.bitmap, face, seed, frame.faces.filterIndexed { j, _ -> i != j }
+                                        )
                                         scan=null
                                     }
                                 })
                         }
                     }
                 }
-                preview?.let { sample->
-                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
-                        for((kind,title) in listOf("illustration" to "日常插画","manga" to "漫画线稿","chibi" to "Q 版")){
-                            val selected=style==kind
+                preview?.let { sample ->
+                    val fitted = if (keepColor) sample.look.copy(color = seed.color, topRgb = seed.topRgb)
+                        else sample.look
+                    val choice = fitted.copy(style = style)
+                    HeadStudy(choice, Modifier.fillMaxWidth().height(164.dp)
+                        .clip(RoundedCornerShape(18.dp)).background(Milk))
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp)) {
+                        for ((kind,title) in listOf("illustration" to "日常插画","manga" to "漫画线稿","chibi" to "Q 版")) {
+                            val selected = style == kind
                             Column(Modifier.weight(1f).clip(RoundedCornerShape(14.dp))
-                                .background(if(selected) Mint else Milk).clickable { style=kind }.padding(vertical=10.dp),
-                                horizontalAlignment=Alignment.CenterHorizontally){
-                                CharacterArt(sample.look.copy(style=kind),Modifier.fillMaxWidth().aspectRatio(.8f))
-                                Text((if(selected)"✓ " else "")+title,color=if(selected)Pine else Quiet,fontSize=12.sp,textAlign=TextAlign.Center)
+                                .background(if(selected) Mint else Milk).clickable { style=kind }.padding(vertical=7.dp),
+                                horizontalAlignment=Alignment.CenterHorizontally) {
+                                CharacterArt(fitted.copy(style=kind),Modifier.fillMaxWidth().height(112.dp))
+                                Spacer(Modifier.height(4.dp))
+                                Text((if(selected)"✓ " else "")+title,color=if(selected)Pine else Quiet,
+                                    fontSize=12.sp,textAlign=TextAlign.Center)
                             }
                         }
                     }
-                    Text(if(sample.defaults.isEmpty())"选一种画风，再试试不同搭配。" else
-                        sample.defaults.joinToString("、")+"没看清，先沿用默认搭配，可继续修改。",color=Quiet,fontSize=13.sp)
-                    Button({ onSelect(sample.look.copy(style=style)) },Modifier.fillMaxWidth()){ Text("选用这张，继续搭配") }
+                    if ("上衣颜色" !in sample.defaults) {
+                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                            .clickable { keepColor = !keepColor }, verticalAlignment=Alignment.CenterVertically) {
+                            Text("保留原来的上衣颜色", Modifier.weight(1f), fontSize=14.sp, color=Ink)
+                            Switch(keepColor, onCheckedChange = { keepColor = it })
+                        }
+                    }
+                    Text(if (sample.defaults.isEmpty()) "已保留穿搭款式，可继续细调五官和发型。" else
+                        sample.defaults.joinToString("、")+"仅作参考，选好画风后可手动调整。",
+                        color=Quiet, fontSize=13.sp)
+                    Button({ onSelect(choice) },Modifier.fillMaxWidth()) { Text("选用这张，继续搭配") }
                 }
                 if(!busy) OutlinedButton({picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly))},Modifier.fillMaxWidth()){
                     Text(if(preview==null && scan==null)"选择照片" else "换一张照片")

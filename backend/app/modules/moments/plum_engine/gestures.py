@@ -25,6 +25,7 @@ class Frame:
     hands: list
     faces: list
     cut: bool = False
+    luma: list | None = None  # CPU-only layout hints. Never serialize frames.
 
 
 def measure(points, label=""):

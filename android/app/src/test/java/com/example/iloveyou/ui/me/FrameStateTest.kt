@@ -9,6 +9,30 @@ class FrameStateTest {
     private val plan = FrameTag("trip", "攻略党", axis = "plan", side = "a")
     private val start = Extras(7, Look(prop = "camera", propTagId = light.id), tags = listOf(light, plan))
 
+    @Test fun legacyLookAndCustomLookSurviveRoundTrips() {
+        val legacy = frameJson.encodeToString(Look())
+        for (key in listOf("fine", "locks", "skinRgb", "hairRgb", "topRgb", "pose", "motif"))
+            assertFalse(key in legacy)
+        assertEquals(Look(), frameJson.decodeFromString<Look>(legacy))
+        val person = Look(fine = FineFace(jaw = 27, lip = -3), pose = 1, hairRgb = 0,
+            skinRgb = 0xffdabb, locks = HairShape(34, List(8) { it * 4 }, List(8) { 7 }, List(7) { 61 }))
+            .upgraded()
+        assertEquals(2, person.version)
+        assertEquals(person, frameJson.decodeFromString<Look>(frameJson.encodeToString(person)))
+        assertEquals(person, person.copy(style = "emoji").copy(style = "illustration"))
+        val detailed = person.copy(top = 2, motif = "01".repeat(32), topRgb = 0x920a11,
+            prop = "camera", propTagId = "tag")
+        val outfit = Look().wearing(detailed)
+        assertEquals(Look(version = 2, top = 2, motif = detailed.motif, topRgb = detailed.topRgb,
+            prop = "camera"), outfit)
+        assertEquals(detailed.motif, detailed.wearing(Look(top = 4), withAccessories = false).motif)
+        val changed = person.copy(fine = FineFace(eyeGap = 10), pose = 2).wearing(outfit)
+        assertEquals(10, changed.fine?.eyeGap)
+        assertEquals(person.locks, changed.locks)
+        assertEquals(2, changed.pose)
+        assertEquals(detailed.motif, changed.motif)
+    }
+
     @Test fun matchNeedsExplicitKnowledge() {
         val street = FrameTag("street", "扫街", topic = "photography")
         val walk = FrameTag("walk", "说走就走", axis = "plan", side = "b")

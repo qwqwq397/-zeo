@@ -108,7 +108,7 @@ fun ProfilePage(model: SessionViewModel, name: String, id: Long, ideal: Boolean,
         problem = ""
         scope.launch {
             try {
-                val result = api.post("profile-extras/$subject", next.request()).toString()
+                val result = api.post("profile-extras/$subject?look_version=2", next.request()).toString()
                 ensureActive()
                 setFrame(result)
             } catch (e: CancellationException) { throw e }

@@ -64,9 +64,10 @@ def prepare(folder, key):
             ids = {e["target_moment_id"] for e in events}
             selected = [i for i in selected if i["moment_id"] in ids]
             # Even the renderer has no access to the unselected events or card content.
-            timeline = {k: v for k, v in job.timeline.items() if k != "original_events"}
+            timeline = {k: v for k, v in job.timeline.items() if k not in ("original_events", "suggestions")}
             (folder / "manifest.json").write_text(json.dumps(dict(timeline, events=events)))
         data = {k: spec[k] for k in ("duration_ms", "clip_start_ms", "mode")}
+        data["effect_version"] = spec.get("effect_version", 1)
         data["source"] = stage(records[spec["video_moment_id"]][1], folder, 0)
         data["keep_audio"] = bool(job.export and job.export["keep_audio"])
         data["items"] = []
@@ -111,6 +112,9 @@ def finish(key, folder=None, error=None):
             plan = json.loads((folder / "manifest.json").read_text())
             events = checked_cards([Card.model_validate(e) for e in plan["events"]],
                                    job.spec, plan["duration_ms"])
+            if "suggestions" in plan:
+                plan["suggestions"] = checked_cards([Card.model_validate(e) for e in plan["suggestions"]],
+                                                    job.spec, plan["duration_ms"])
             job.timeline = dict(plan, events=events, original_events=events)
             job.state = "ready"
         job.progress = 100

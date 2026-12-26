@@ -70,6 +70,8 @@ internal class MomentDraft(initial: Mood, val owner: String) {
     var text by mutableStateOf("")
     var need by mutableStateOf("")
     var media by mutableStateOf<Import?>(null)
+    var attachmentMissing by mutableStateOf(false)
+    var closed by mutableStateOf(false)
     var photo by mutableStateOf(PhotoEdit())
     var anchored by mutableStateOf(false)
     var depth by mutableStateOf(false)
@@ -96,6 +98,7 @@ internal class MomentDraft(initial: Mood, val owner: String) {
     fun setFile(newFile: Import?) {
         media?.file?.delete()
         media = newFile
+        attachmentMissing = false
         photo = PhotoEdit()
         invalidateUpload()
         anchored = false
@@ -108,17 +111,27 @@ internal class MomentDraft(initial: Mood, val owner: String) {
         photo = value
     }
 
+    fun reset() {
+        setFile(null)
+        text = ""
+        need = ""
+        clientId = UUID.randomUUID().toString()
+    }
+
     fun asJson() = JSONObject()
         .put("kind", mood.key).put("text", body).put("effect", effect)
         .put("client_id", clientId).put("media_id", uploaded)
 
     companion object {
-        fun saver(owner: String) = Saver<MomentDraft, String>(
+        fun saver(owner: String, slot: MomentDraftSlot?) = Saver<MomentDraft, String>(
             save = { d ->
-                JSONObject().apply {
+                if (d.closed) null else JSONObject().apply {
                     put("owner", owner)
-                    put("text", d.text)
-                    put("need", d.need)
+                    if (slot == null) {
+                        // Transient editors (demo / practice) only retain the existing rotation state.
+                        put("text", d.text)
+                        put("need", d.need)
+                    } else put("hasText", MomentTextDraft.capture(d) != null)
                     put("mood", d.mood.name)
                     put("id", d.clientId)
                     put("media", d.media?.file?.path)
@@ -137,12 +150,21 @@ internal class MomentDraft(initial: Mood, val owner: String) {
             },
             restore = { raw ->
                 val json = JSONObject(raw)
-                if (json.optString("owner") != owner) null else MomentDraft(Mood.valueOf(json.getString("mood")), owner).apply {
-                    text = json.getString("text")
-                    need = json.getString("need")
+                val saved = slot?.saved
+                // Never revive an older activity snapshot over a cleared or already published draft.
+                if (json.optString("owner") != owner ||
+                    (slot != null && (json.optBoolean("hasText") || saved != null) && saved?.clientId != json.optString("id"))
+                ) null else MomentDraft(Mood.valueOf(json.getString("mood")), owner).apply {
+                    text = saved?.text ?: json.optString("text")
+                    need = saved?.need ?: json.optString("need")
+                    if (saved != null) mood = Mood.entries.first { it.key == saved.kind }
                     clientId = json.getString("id")
-                    if (json.has("media")) media = Import(File(json.getString("media")), json.getString("mime"))
-                    uploaded = json.optLong("uploaded").takeIf { it > 0 }
+                    if (json.has("media")) {
+                        val file = File(json.getString("media"))
+                        if (file.isFile && file.length() > 0) media = Import(file, json.getString("mime"))
+                    }
+                    attachmentMissing = media == null && (saved?.reselect == true || json.has("media"))
+                    uploaded = json.optLong("uploaded").takeIf { it > 0 && media != null }
                     uploadKey = json.getString("uploadKey")
                     photo = PhotoEdit(Tone.valueOf(json.getString("tone")), Sticker.valueOf(json.getString("sticker")),
                         Face(json.getDouble("x").toFloat(), json.getDouble("y").toFloat(), json.getDouble("size").toFloat()))
@@ -159,16 +181,19 @@ internal class MomentDraft(initial: Mood, val owner: String) {
 internal fun MomentEditor(
     api: GardenApi, person: Relationship, opening: String, filter: String,
     onClose: () -> Unit, seedText: String = "", onPublished: (Long) -> Unit = {},
+    draftSlot: MomentDraftSlot? = null,
     onSuccess: (Mood) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val owner = "${api.userId}-${person.id}"
-    val draft = rememberSaveable(owner, saver = MomentDraft.saver(owner)) {
-        MomentDraft(Mood.entries.firstOrNull { it.key == filter } ?: Mood.Daily, owner).apply {
+    val draft = rememberSaveable(owner, saver = MomentDraft.saver(owner, draftSlot)) {
+        draftSlot?.saved?.restore() ?: MomentDraft(Mood.entries.firstOrNull { it.key == filter } ?: Mood.Daily, owner).apply {
             text = seedText
         }
     }
+    if (draftSlot != null) AutoSaveMoment(draftSlot, draft)
+    var restored by rememberSaveable(owner) { mutableStateOf(draftSlot?.saved != null) }
     var sourceUri by rememberSaveable { mutableStateOf<String?>(null) }
     var triggered by rememberSaveable { mutableStateOf(false) }
     var sending by remember { mutableStateOf(false) }
@@ -179,6 +204,7 @@ internal fun MomentEditor(
     var suggestion by rememberSaveable { mutableStateOf<String?>(null) }
     var author by rememberSaveable { mutableStateOf("") }
     var discard by remember { mutableStateOf(false) }
+    var clearing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var preview by remember { mutableStateOf<MediaFile?>(null) }
     val busy = sending || sourceUri != null || polishing
@@ -252,15 +278,44 @@ internal fun MomentEditor(
         sourceUri = null
     }
     fun leave() {
-        if (sending) return
+        if (sending || draft.closed) return
         if (draft.text.isNotEmpty() || draft.need.isNotEmpty() || draft.media != null) discard = true
-        else onClose()
+        else if (draftSlot != null && !draftSlot.flush(null)) {
+            error = "暂时无法清除草稿，请稍后重试。"
+        } else {
+            draft.closed = true
+            onClose()
+        }
+    }
+    fun finishEditing(keep: Boolean) {
+        if (sending || draft.closed) return
+        if (draftSlot != null && !draftSlot.flush(if (keep) MomentTextDraft.capture(draft) else null)) {
+            error = if (keep) "文字暂时无法保存，请继续编辑或稍后重试。" else "暂时无法清除草稿，请稍后重试。"
+            discard = false
+            clearing = false
+            return
+        }
+        cleanupCapture()
+        suggestion = null
+        restored = false
+        discard = false
+        if (clearing) {
+            clearing = false
+            draft.reset()
+            error = null
+        } else {
+            draft.closed = true
+            draft.setFile(null)
+            onClose()
+        }
     }
     fun publish() {
-        if (busy) return
+        if (busy || sending || draft.closed || draft.attachmentMissing) return
         sending = true
         sent = -1
         error = null
+        // A lost reply must retry with the same idempotency key after process recreation.
+        draftSlot?.flush(MomentTextDraft.capture(draft))
         sendJob = scope.launch {
             try {
                 val media = draft.media
@@ -278,15 +333,20 @@ internal fun MomentEditor(
                 }
                 ensureActive()
                 val posted = api.post("moments/${person.id}", draft.asJson())
+                val id = posted.getLong("id")
+                draft.closed = true
+                draftSlot?.flush(null)
                 media?.file?.delete()
-                onPublished(posted.getLong("id"))
+                onPublished(id)
                 onSuccess(draft.mood)
             } catch (e: CancellationException) {
                 error = "已取消上传，草稿已保留"
                 throw e
             } catch (e: Exception) {
                 if (e is GardenHttpError && e.status in setOf(404, 410)) draft.invalidateUpload()
-                error = e.messageForUser("保存失败，请检查连接后重试") + " · 可再次点击发布"
+                error = if (e is GardenHttpError && e.status == 409)
+                    e.messageForUser("这条点滴可能已经发布，请先返回列表核对。")
+                else e.messageForUser("保存失败，请检查连接后重试") + " · 可再次点击发布"
             } finally {
                 uploading = false
                 sending = false
@@ -326,7 +386,8 @@ internal fun MomentEditor(
                 }
                 Button(
                     modifier = Modifier.testTag("momentPublish"),
-                    enabled = !busy && (draft.body.isNotBlank() || draft.media != null) && draft.body.length <= 6000,
+                    enabled = !busy && !draft.attachmentMissing && !draft.closed &&
+                        (draft.body.isNotBlank() || draft.media != null) && draft.body.length <= 6000,
                     onClick = { focus.clearFocus(); publish() },
                     colors = ButtonDefaults.buttonColors(containerColor = Plum)
                 ) { Text(if (sending) "发布中…" else "发布") }
@@ -357,7 +418,17 @@ internal fun MomentEditor(
                     for (mood in Mood.entries) {
                         CategoryChip(mood.title, draft.mood == mood, mood, !busy) {
                             draft.mood = mood
+                            restored = false
                             suggestion = null
+                        }
+                    }
+                }
+                if (draft.attachmentMissing) {
+                    Column(Modifier.fillMaxWidth().background(RoseWash, RoundedCornerShape(16.dp)).padding(14.dp)) {
+                        Text("之前的照片或短片没有保留。请重新选择，或只发布文字。", color = Ink,
+                            fontSize = 14.sp, lineHeight = 22.sp)
+                        TextButton(onClick = { draft.attachmentMissing = false }, enabled = !busy) {
+                            Text("仅保留文字")
                         }
                     }
                 }
@@ -370,6 +441,7 @@ internal fun MomentEditor(
                     WritingArea(draft.text, hint, "momentBody", !busy, 4) {
                         if (it.length <= 6000) {
                             draft.text = it
+                            restored = false
                             suggestion = null
                         }
                     }
@@ -377,7 +449,10 @@ internal fun MomentEditor(
                         HorizontalDivider(Modifier.padding(vertical = 12.dp), color = Line)
                         Text("我希望…", color = Pine, fontWeight = FontWeight.Medium)
                         WritingArea(draft.need, "写下没说出口的需要（选填）", "momentNeed", !busy, 2) {
-                            if (it.length <= 1000) draft.need = it
+                            if (it.length <= 1000) {
+                                draft.need = it
+                                restored = false
+                            }
                         }
                     }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -397,9 +472,27 @@ internal fun MomentEditor(
                                 TextButton(enabled = !busy, onClick = { suggestion = null }) { Text("保留原文") }
                                 TextButton(enabled = !busy && candidate.length <= 6000, onClick = {
                                     draft.text = candidate
+                                    restored = false
                                     suggestion = null
                                 }) { Text("采用") }
                             }
+                        }
+                    }
+                }
+                if (draftSlot != null && (draft.text.isNotBlank() || draft.need.isNotBlank() || draftSlot.failed)) {
+                    val status = when {
+                        draftSlot.failed -> "本机保存失败，请先别关闭编辑。"
+                        draft.mood != Mood.Conflict && draft.need.isNotBlank() -> "切回「冲突」可以看到「我希望」里的文字。"
+                        draft.media != null -> "草稿只保存文字，重新打开时需要重选影像。"
+                        draftSlot.saved != MomentTextDraft.capture(draft) -> "正在保存文字…"
+                        restored -> "已恢复本机文字草稿"
+                        else -> "文字已存到本机，退出账号后清除"
+                    }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(status, Modifier.weight(1f).testTag("momentDraftStatus"),
+                            color = if (draftSlot.failed) Plum else Pine, fontSize = 13.sp, lineHeight = 20.sp)
+                        TextButton(onClick = { focus.clearFocus(); clearing = true }, enabled = !busy) {
+                            Text("清空草稿", color = Plum)
                         }
                     }
                 }
@@ -455,18 +548,38 @@ internal fun MomentEditor(
             }
         }
         preview?.let { media -> Viewer(media) { preview = null } }
-        if (discard) AlertDialog(
-            onDismissRequest = { discard = false },
-            title = { Text("放弃这篇点滴？") },
-            confirmButton = {
-                TextButton(onClick = {
-                    draft.setFile(null)
-                    discard = false
-                    onClose()
-                }) { Text("放弃") }
-            },
-            dismissButton = { TextButton(onClick = { discard = false }) { Text("继续写") } }
-        )
+        if (discard || clearing) {
+            val canKeep = !clearing && draftSlot != null && MomentTextDraft.capture(draft) != null
+            fun cancel() { discard = false; clearing = false }
+            AlertDialog(
+                onDismissRequest = ::cancel,
+                title = { Text(when {
+                    clearing -> "清空这份草稿？"
+                    canKeep -> "把文字留到下次写？"
+                    else -> "放弃这篇点滴？"
+                }) },
+                text = {
+                    Text(when {
+                        clearing -> "未发布的文字和选中的附件都会移除，无法恢复。相册原件不受影响。"
+                        canKeep && draft.media != null -> "只保留分类和文字。照片或短片需要重新选择，这里拍摄的影像也会移除。"
+                        canKeep -> "分类和文字只保存在这台设备，退出账号后清除。"
+                        draft.media != null -> "照片或短片不会保存为草稿，这里拍摄的影像也会移除。"
+                        else -> "关闭后不会保留这里的文字。"
+                    }, Modifier.verticalScroll(rememberScrollState()))
+                },
+                confirmButton = {
+                    Button(onClick = { finishEditing(canKeep) }) {
+                        Text(when { clearing -> "确认清空"; canKeep -> "保留草稿"; else -> "放弃" })
+                    }
+                },
+                dismissButton = {
+                    Row {
+                        if (canKeep) TextButton(onClick = { finishEditing(false) }) { Text("放弃") }
+                        TextButton(onClick = ::cancel) { Text("继续写") }
+                    }
+                }
+            )
+        }
     }
 }
 

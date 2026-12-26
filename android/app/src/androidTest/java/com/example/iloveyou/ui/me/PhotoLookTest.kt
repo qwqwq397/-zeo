@@ -12,6 +12,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import java.io.IOException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -34,10 +35,11 @@ class PhotoLookTest {
             BitmapFactory.Options().apply { inSampleSize = 2 }))
     }
 
-    private fun assertGenerated(photo: Bitmap, phase: String, points: Mesh? = null) = runBlocking {
+    private fun assertGenerated(photo: Bitmap, phase: String, points: Mesh? = null,
+                                neighbours: List<Mesh> = emptyList()) = runBlocking {
         val started = SystemClock.elapsedRealtime()
         val result = if (points == null) makeSingleLook(app, photo, seed)
-            else makeSelectedLook(app, photo, points, seed)
+            else makeSelectedLook(app, photo, points, seed, neighbours)
         val wall = SystemClock.elapsedRealtime() - started
         val avatar = result.look
         val report = "$phase  inference=${result.elapsed}ms  total=${wall}ms  defaults=${result.defaults.size}"
@@ -45,6 +47,18 @@ class PhotoLookTest {
         instrumentation.sendStatus(2, Bundle().apply { putString("photo_timing", report) })
         assertTrue("Invalid timing $report", result.elapsed in 1L..wall)
         assertEquals("illustration", avatar.style)
+        assertEquals(2, avatar.version)
+        val detail = requireNotNull(avatar.fine)
+        assertNotEquals(FineFace(), detail)
+        val hair = requireNotNull(avatar.locks)
+        assertEquals(8, hair.left.size)
+        assertEquals(8, hair.right.size)
+        assertEquals(7, hair.fringe.size)
+        assertTrue(requireNotNull(avatar.hairRgb) in 0..0xffffff)
+        assertTrue(requireNotNull(avatar.skinRgb) in 0..0xffffff)
+        if (points == null) assertTrue(requireNotNull(avatar.topRgb) in 0..0xffffff)
+        assertEquals(seed.top, avatar.top)
+        assertEquals(seed.jacket, avatar.jacket)
         assertTrue(avatar.face in 0..3 && avatar.eyes in 0..3)
         assertTrue(avatar.expression in 0..1 && avatar.brows in 0..2)
         assertFalse("Hair should be visible", "发型与发色" in result.defaults)
@@ -108,7 +122,7 @@ class PhotoLookTest {
             assertTrue(faces[0][1].x < side && faces[1][1].x > side)
             assertRejected(pair)
             faces.forEachIndexed { index, face ->
-                assertGenerated(pair, "selected-${index + 1}", face)
+                assertGenerated(pair, "selected-${index + 1}", face, faces.filterIndexed { i, _ -> i != index })
             }
         } finally {
             source.recycle()

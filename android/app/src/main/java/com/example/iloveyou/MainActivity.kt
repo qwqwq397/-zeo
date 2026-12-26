@@ -16,7 +16,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        if (session.account != null) session.verify()
+        if (session.account != null || session.verifying && session.message != null) session.verify()
+    }
+
+    override fun onPause() {
+        session.flushDrafts()
+        super.onPause()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

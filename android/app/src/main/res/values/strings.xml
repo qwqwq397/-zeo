@@ -23,4 +23,5 @@
     <string name="agent">梅团</string>
     <string name="moments">点滴</string>
     <string name="plant">梅园</string>
+    <string name="unlock_again">暂时无法读取本机登录信息，请解锁手机后重试。仍无法打开时，可退出后重新登录。</string>
 </resources>

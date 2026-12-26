@@ -43,7 +43,9 @@ class GardenTest(HttpTestCase):
             result = error
         with result:
             self.assertEqual(result.status, status)
-            return result.read()
+            # An early upload rejection can close the socket while the client
+            # is still sending. Only successful media responses have a payload to test.
+            return result.read() if status < 400 else b""
 
     def test_profiles_and_relationships(self):
         rid = self.left

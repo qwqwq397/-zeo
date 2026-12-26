@@ -17,9 +17,8 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.db.database import utc_now
 from app.db.garden import Media, Moment
-from app.modules.auth.router import CurrentSession, Database
+from app.modules.auth.router import CurrentSession, Database, resume_change
 from app.modules.media.router import MEDIA_DIR
 from app.modules.plants.growth import local_day
 from app.modules.relationships.router import owned
@@ -162,10 +161,7 @@ def reel(rid: int, data: Film, db: Database, session: CurrentSession):
         db.rollback()
         with TemporaryDirectory(prefix="film-", dir=MEDIA_DIR) as directory:
             movie = render(Path(directory), data, sources)
-        db.connection().exec_driver_sql("BEGIN")
-        db.refresh(session)
-        if session.revoked_at or session.expires_at <= utc_now():
-            raise HTTPException(401, "请重新登录")
+        resume_change(db, session)
         current = sources_for(db, uid, rid, data.ids)
         if [(note.media_id, note.repair) for note, _ in current] != applied:
             raise HTTPException(409, "点滴已更新，请重新生成小影")

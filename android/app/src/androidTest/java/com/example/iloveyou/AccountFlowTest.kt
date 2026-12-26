@@ -7,6 +7,9 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.espresso.Espresso
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.lifecycle.ViewModelProvider
+import com.example.iloveyou.ui.components.MainTab
+import com.example.iloveyou.viewmodel.SessionViewModel
 import java.net.URL
 import java.net.HttpURLConnection
 import org.json.JSONObject
@@ -126,6 +129,7 @@ class AccountFlowTest {
         rotate(false)
         selected("梅园")
         marker("rotated")
+        logoutToWelcome()
     }
 
     @Test fun relaunchAndRetry() {
@@ -145,12 +149,25 @@ class AccountFlowTest {
         submit()
         selected("我的")
         marker("retried")
+        logoutToWelcome()
     }
 
     private fun openMenu() {
         ui.onNodeWithContentDescription("打开菜单").performClick()
         ui.waitForIdle()
         await("切换对象")
+    }
+
+    // A fresh instrumentation process now restores the previous regular account.
+    // Cases that need to start at the cover must end the previous session explicitly.
+    private fun logoutToWelcome() {
+        openMenu()
+        tap("退出登录")
+        tap("确认退出")
+        ui.waitUntil(12000) {
+            ui.onAllNodes(hasText("登录") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+        }
+        ui.waitForIdle()
     }
 
     private fun back() {
@@ -223,6 +240,7 @@ class AccountFlowTest {
         selected("我的")
         await("小月")
         marker("relogin")
+        logoutToWelcome()
     }
 
     @Test fun changeAccountWithoutRestart() {
@@ -272,6 +290,88 @@ class AccountFlowTest {
         tap("参观示例花园")
         selected("梅园")
         await("满庭芳")
+    }
+
+    private fun session() = ui.runOnIdle { ViewModelProvider(ui.activity)[SessionViewModel::class.java] }
+
+    private fun idealId(model: SessionViewModel): Long {
+        ui.waitUntil(12000) { model.items.any { it.kind == "ideal_self" } }
+        return model.items.first { it.kind == "ideal_self" }.id
+    }
+
+    // emulator.py starts the following two cases as different processes, against one fixture DB.
+    @Test fun prepareColdStart() {
+        form("小杏", register = true)
+        submit()
+        selected("我的")
+        val model = session()
+        val rid = idealId(model)
+        ui.runOnIdle {
+            model.select(rid)
+            model.typeChat(model.selectedId, "还没有发给梅团的话")
+            model.tab = MainTab.Moments
+        }
+        tap("写文字")
+        await("发布")
+        ui.onNode(hasText("冲突") and hasAnyAncestor(isDialog())).performClick()
+        field("momentBody", "刚才没有说完")
+        field("momentNeed", "明天再聊一会儿")
+        Espresso.closeSoftKeyboard()
+        ui.waitUntil(12000) {
+            ui.onAllNodesWithText("文字已存到本机", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        // Leave the editor open. There is no user action to confirm saving or sending.
+        ui.runOnUiThread { ui.activity.moveTaskToBack(true) }
+        marker("unsent-drafts")
+    }
+
+    @Test fun resumeColdStart() {
+        await("重试")
+        ui.onNodeWithContentDescription("打开菜单").assertDoesNotExist()
+        service(true)
+        tap("重试")
+        selected("点滴")
+        val model = session()
+        val rid = idealId(model)
+        ui.waitUntil(12000) { model.selectedId == rid && model.chatDraft == "还没有发给梅团的话" }
+        await("文字草稿 · 冲突")
+        ui.onNodeWithTag("resumeMomentDraft").performClick()
+        ui.onNodeWithTag("momentBody").assertTextContains("刚才没有说完")
+        ui.onNodeWithTag("momentNeed").assertTextContains("明天再聊一会儿")
+        ui.onNodeWithTag("momentPublish").performTouchInput { doubleClick() }
+        await("补写和解")
+        ui.onNodeWithTag("resumeMomentDraft").assertDoesNotExist()
+        marker("restored-and-published-once")
+        ui.onNodeWithTag("newMoment").performClick()
+        await("发布")
+        field("momentBody", "退出时应删除的草稿")
+        Espresso.closeSoftKeyboard()
+        ui.onNodeWithContentDescription("关闭编辑").performClick()
+        tap("保留草稿")
+        await("文字草稿 · 日常")
+        ui.runOnIdle { model.select(model.items.first { it.id != rid }.id) }
+        ui.waitUntil(12000) { model.garden != null && model.chatDraft.isEmpty() }
+        await("写文字")
+        ui.onNodeWithTag("resumeMomentDraft").assertDoesNotExist()
+        logoutToWelcome()
+        form("小杏")
+        submit()
+        selected("我的")
+        val other = idealId(model)
+        check(other == rid)
+        ui.runOnIdle {
+            model.select(other)
+            model.tab = MainTab.Moments
+        }
+        await("补写和解")
+        ui.onNodeWithTag("newMoment").performClick()
+        await("发布")
+        val input = ui.onNodeWithTag("momentBody").fetchSemanticsNode()
+        check(input.config[androidx.compose.ui.semantics.SemanticsProperties.EditableText].text.isEmpty())
+        check(model.chatDraft.isEmpty())
+        ui.onNodeWithContentDescription("关闭编辑").performClick()
+        logoutToWelcome()
+        marker("logout-clears-drafts")
     }
 
     private fun switchTo(name: String) {
