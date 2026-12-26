@@ -4,6 +4,7 @@ from typing import Annotated
 
 from pydantic import BaseModel, StringConstraints
 
+from app.environment import RULE_SOURCE
 from app.integrations import deepseek
 
 TONES = {
@@ -50,4 +51,4 @@ def style(text: str) -> dict:
 
     return {"tone": match(TONES, "Auto"), "sticker": match(STICKERS, "None"),
             "depth": any(word in text.lower() for word in ("3d", "景深", "立体", "视差")),
-            "source": "本地匹配"}
+            "source": RULE_SOURCE + "匹配"}

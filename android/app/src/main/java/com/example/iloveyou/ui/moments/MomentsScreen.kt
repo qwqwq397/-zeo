@@ -20,11 +20,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.iloveyou.BuildConfig
 import com.example.iloveyou.R
 import com.example.iloveyou.data.repository.GardenApi
 import com.example.iloveyou.data.repository.Relationship
@@ -87,6 +89,10 @@ fun MomentsScreen(
     val notices = remember { SnackbarHostState() }
     val visible = moments.filter { filter.isEmpty() || it.optString("kind") == filter }
     var makingFilm by rememberSaveable(person.id) { mutableStateOf(false) }
+    var showingPortraits by remember(api, person.id) { mutableStateOf(false) }
+    var choosingVideo by rememberSaveable(api.userId, person.id) { mutableStateOf(false) }
+    var videoId by rememberSaveable(api.userId, person.id) { mutableStateOf<Long?>(null) }
+    var detailId by rememberSaveable(api.userId, person.id) { mutableStateOf<Long?>(null) }
     var publishedAfter by rememberSaveable(person.id) { mutableStateOf<Long?>(null) }
     LaunchedEffect(moments.firstOrNull()?.optLong("id"), publishedAfter) {
         if (publishedAfter != null && moments.firstOrNull()?.optLong("id") != publishedAfter) {
@@ -94,17 +100,14 @@ fun MomentsScreen(
             publishedAfter = null
         }
     }
-    var repairId by rememberSaveable(person.id) { mutableStateOf<Long?>(null) }
-    LaunchedEffect(highlight, visible) {
+    var repairId by rememberSaveable(api.userId, person.id) { mutableStateOf<Long?>(null) }
+    LaunchedEffect(highlight) {
         if (highlight != null) {
-            val index = visible.indexOfFirst { it.optLong("id") == highlight }
-            if (index >= 0) {
-                listState.scrollToItem(index)
-                val note = visible[index]
-                if (note.optString("kind") == "conflict" && note.optString("repair").isBlank()) {
-                    repairId = highlight
-                }
-            }
+            // Only the explicit “去写后续” action uses this editing route.
+            val selected = moments.firstOrNull { it.optLong("id") == highlight }
+            if (selected?.optString("kind") == "conflict" && selected.optString("repair").isBlank()) {
+                repairId = highlight
+            } else detailId = highlight
             onHighlighted()
         }
     }
@@ -114,6 +117,9 @@ fun MomentsScreen(
             refresh()
             scope.launch { notices.showSnackbar(message) }
         }
+    }
+    detailId?.let { mid ->
+        MomentDetail(api, person.id, mid, onUnavailable = refresh) { detailId = null }
     }
     LaunchedEffect(composeNow) {
         if (composeNow) {
@@ -138,7 +144,25 @@ fun MomentsScreen(
                         CategoryChip(mood.title, filter == mood.key) { choose(mood.key) }
                     }
                 }
-                if (moments.isNotEmpty()) {
+                if (BuildConfig.BUILD_TYPE == "pai" || BuildConfig.BUILD_TYPE == "beta") {
+                    Row(Modifier.clip(CircleShape).background(RoseWash).clickable {
+                        val clips = moments.filter { it.optString("media_type") == "video" }
+                        when (clips.size) {
+                            0 -> editor = "video"
+                            1 -> videoId = clips.first().getLong("id")
+                            else -> choosingVideo = true
+                        }
+                    }.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.LocalFlorist, null, Modifier.size(17.dp), tint = Plum)
+                        Text(" 指尖开梅", color = Plum, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    }
+                } else if (moments.isNotEmpty()) {
+                    Row(Modifier.clip(CircleShape).background(RoseWash).clickable { showingPortraits = true }
+                        .padding(horizontal = 11.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.ViewInAr, "三维时光档案", Modifier.size(17.dp), tint = Plum)
+                        Text(" 立体", color = Plum, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    }
                     Row(Modifier.clip(CircleShape).background(PaleGreen).clickable { makingFilm = true }
                         .padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.Movie, null, Modifier.size(17.dp), tint = Pine)
@@ -156,7 +180,10 @@ fun MomentsScreen(
                     BlankPage(filter, person.name) { editor = it }
                 }
                 items(visible, key = { it.getLong("id") }) { note ->
-                    MomentCard(api, note, directory, onView = { viewing = it }, onChange = { message ->
+                    MomentCard(api, person.id, note, directory,
+                        onDetail = { detailId = note.getLong("id") },
+                        onStudio = { videoId = note.getLong("id") },
+                        onView = { viewing = it }, onChange = { message ->
                         refresh()
                         scope.launch { notices.showSnackbar(message) }
                     })
@@ -189,7 +216,41 @@ fun MomentsScreen(
             }
         }
     }
+    if (choosingVideo) AlertDialog(
+        onDismissRequest = { choosingVideo = false },
+        title = { Text("挑一段原片", fontFamily = BrushFont, fontSize = 25.sp) },
+        text = {
+            LazyColumn(Modifier.heightIn(max = 370.dp)) {
+                items(moments.filter { it.optString("media_type") == "video" },
+                    key = { it.getLong("id") }) { clip ->
+                    ListItem(
+                        headlineContent = { Text(clip.optString("text").ifBlank { "未命名短片" },
+                            maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                        supportingContent = { Text(momentTime(clip.getString("created_at")), color = Mist) },
+                        leadingContent = { Icon(Icons.Filled.Movie, null, tint = Pine) },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        modifier = Modifier.clickable {
+                            choosingVideo = false
+                            videoId = clip.getLong("id")
+                        }
+                    )
+                }
+            }
+        },
+        confirmButton = { TextButton({ choosingVideo = false; editor = "video" }) { Text("上传新视频") } },
+        dismissButton = { TextButton({ choosingVideo = false }) { Text("返回") } }
+    )
     if (makingFilm) FilmStudio(api, person, moments) { makingFilm = false }
+    if (showingPortraits) PortraitStudio(api, person.id) { showingPortraits = false }
+    videoId?.let { mid ->
+        val source = moments.firstOrNull { it.optLong("id") == mid && it.optString("media_type") == "video" }
+        if (source != null) key(api.userId, person.id, mid) {
+            PlumStudio(api, person, moments, source) { videoId = null }
+        } else LaunchedEffect(mid) {
+            videoId = null
+            notices.showSnackbar("这条点滴已不可用")
+        }
+    }
     viewing?.let { media -> Viewer(media) { viewing = null } }
 }
 
@@ -255,7 +316,8 @@ private fun NewButton(icon: ImageVector, label: String, tint: Color, wash: Color
 
 @Composable
 private fun MomentCard(
-    api: GardenApi, note: JSONObject, directory: File, onView: (MediaFile) -> Unit, onChange: (String) -> Unit
+    api: GardenApi, rid: Long, note: JSONObject, directory: File, onDetail: () -> Unit, onStudio: () -> Unit,
+    onView: (MediaFile) -> Unit, onChange: (String) -> Unit
 ) {
     val mood = Mood.entries.firstOrNull { it.key == note.optString("kind") } ?: Mood.Daily
     val text = note.optString("text")
@@ -273,6 +335,10 @@ private fun MomentCard(
                     fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                 Text(time, Modifier.padding(start = 12.dp).weight(1f), color = Mist, fontSize = 12.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
+                TextButton(onClick = onDetail, modifier = Modifier.testTag("momentDetail")) {
+                    Text("原帖", color = Pine, fontSize = 13.sp)
+                    Icon(Icons.Default.ChevronRight, null, Modifier.size(15.dp), Pine)
+                }
                 Box {
                     IconButton(onClick = { more = true }) {
                         Icon(Icons.Default.MoreHoriz, "更多操作", tint = Mist)
@@ -299,7 +365,20 @@ private fun MomentCard(
             }
             if (attachment > 0) {
                 if (text.isNotBlank()) Spacer(Modifier.height(12.dp))
-                MediaPreview(api, note, file, onView)
+                MediaPreview(api, rid, note, file, onView)
+                if (note.optString("media_type") == "video") {
+                    Spacer(Modifier.height(10.dp))
+                    Row(Modifier.fillMaxWidth().testTag("plumStudio")
+                        .clip(RoundedCornerShape(15.dp)).background(RoseWash)
+                        .clickable(onClick = onStudio).padding(horizontal = 13.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.LocalFlorist, null, Modifier.size(20.dp), Plum)
+                        Text("指尖开梅", Modifier.weight(1f).padding(start = 8.dp),
+                            fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Plum)
+                        Text("选回忆", color = Ink, fontSize = 14.sp)
+                        Icon(Icons.Default.ChevronRight, null, Modifier.size(17.dp), Ink)
+                    }
+                }
             }
             if (mood == Mood.Conflict) {
                 Spacer(Modifier.height(14.dp))
@@ -384,7 +463,7 @@ private fun MomentAction(
 }
 
 @Composable
-private fun MediaPreview(api: GardenApi, note: JSONObject, file: File, onView: (MediaFile) -> Unit) {
+internal fun MediaPreview(api: GardenApi, rid: Long, note: JSONObject, file: File, onView: (MediaFile) -> Unit) {
     val id = note.getLong("media_id")
     val isVideo = note.optString("media_type") == "video"
     val effect = note.optString("effect")
@@ -393,6 +472,7 @@ private fun MediaPreview(api: GardenApi, note: JSONObject, file: File, onView: (
     var error by remember(file) { mutableStateOf<String?>(null) }
     var visible by remember(file) { mutableStateOf(false) }
     var opening by remember(file) { mutableStateOf(false) }
+    var received by remember(file) { mutableIntStateOf(-1) }
     var attempt by remember(file) { mutableIntStateOf(0) }
     LaunchedEffect(file, visible, opening, attempt) {
         if (!visible) {
@@ -401,9 +481,19 @@ private fun MediaPreview(api: GardenApi, note: JSONObject, file: File, onView: (
         }
         if (opening) {
             try {
-                loadMedia(api, id, file)
+                received = -1
+                if (file.length() > 0) {
+                    // A previous download may still be cached after deletion on another device.
+                    val fresh = api.get("relationships/$rid/moments/${note.getLong("id")}")
+                    if (fresh.optLong("media_id") != id) throw java.io.IOException("这条点滴已不可用")
+                }
+                loadMedia(api, id, file) { received = it }
                 onView(MediaFile(file, isVideo, hasDepth))
             } catch (e: Exception) {
+                if (e is com.example.iloveyou.data.repository.GardenHttpError && e.status == 404) {
+                    image = null
+                    file.delete()
+                }
                 error = e.messageForUser("打开失败") + " · 点击重试"
             } finally {
                 opening = false
@@ -445,7 +535,15 @@ private fun MediaPreview(api: GardenApi, note: JSONObject, file: File, onView: (
             )
         }
         when {
-            opening || (frame == null && error == null) -> CircularProgressIndicator(
+            opening -> Row(
+                Modifier.clip(CircleShape).background(Paper.copy(.94f))
+                    .clickable { opening = false }.padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Default.Close, "取消下载", Modifier.size(18.dp), Plum)
+                Text(if (received >= 0) "  下载 $received% · 取消" else "  取消加载", color = Plum)
+            }
+            frame == null && error == null -> CircularProgressIndicator(
                 Modifier.size(46.dp).background(Paper.copy(.9f), CircleShape).padding(11.dp),
                 strokeWidth = 2.dp, color = Plum)
             error != null -> Row(

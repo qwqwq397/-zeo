@@ -6,6 +6,8 @@ import os
 import re
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
+from app.environment import BETA
+
 
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
@@ -13,6 +15,9 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 def provider() -> str:
+    if BETA:
+        # A key inherited from the server environment must not enable external text processing.
+        return ""
     if os.environ.get("MEIJIAN_LOCAL_AI") == "1":
         return "本机 Qwen"
     return "DeepSeek" if os.getenv("DEEPSEEK_API_KEY", "").strip() else ""

@@ -1,0 +1,35 @@
+[Unit]
+Description=Meijian Android beta API and plum film queue
+After=network.target
+
+[Service]
+User=meijian-media
+Group=meijian-media
+WorkingDirectory=/opt/meijian-media/beta-current
+EnvironmentFile=/etc/meijian-media/worker.env
+EnvironmentFile=/etc/meijian-media/beta.env
+ExecStart=/opt/meijian-media/api-venv/bin/python -B -m uvicorn app.main:app --host 127.0.0.1 --port 18767 --workers 1 --no-access-log --no-proxy-headers
+UMask=0077
+ProtectSystem=strict
+ReadWritePaths=/var/lib/meijian-media/beta
+InaccessiblePaths=-/var/lib/meijian-media/development
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
+MemoryMax=3G
+CPUQuota=250%
+TasksMax=160
+TimeoutStopSec=20
+Restart=on-failure
+RestartSec=4
+
+[Install]
+WantedBy=multi-user.target

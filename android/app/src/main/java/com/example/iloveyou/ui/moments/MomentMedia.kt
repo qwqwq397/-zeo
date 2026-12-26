@@ -39,10 +39,11 @@ internal fun clipTime(ms: Long) = "%d:%02d".format(ms / 60_000, (ms / 1000) % 60
 
 private const val MAX_BYTES = 48 * 1024 * 1024
 
-internal suspend fun pickFile(context: Context, uri: Uri): Import = withContext(Dispatchers.IO) {
-    val cache = File(context.cacheDir, "moment-drafts").apply { mkdirs() }
-    cache.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 86400000 }
-        ?.forEach { it.delete() }
+internal suspend fun pickFile(context: Context, uri: Uri, draftScope: String): Import = withContext(Dispatchers.IO) {
+    val base = File(context.cacheDir, "moment-drafts")
+    val cache = File(base, draftScope).apply { mkdirs() }
+    base.listFiles()?.filter { it != cache && System.currentTimeMillis() - it.lastModified() > 86400000 }
+        ?.forEach { it.deleteRecursively() }
     val resolver = context.contentResolver
     val type = resolver.getType(uri).orEmpty()
     val video = type.startsWith("video/")
@@ -189,9 +190,11 @@ private class CoverSource(private val api: GardenApi, private val id: Long) : Me
     }
 }
 
-internal suspend fun uploadMedia(api: GardenApi, media: Import, edit: PhotoEdit): Long =
+internal suspend fun uploadMedia(
+    api: GardenApi, media: Import, edit: PhotoEdit, rid: Long, key: String, progress: (Int) -> Unit
+): Long =
     withContext(Dispatchers.IO) {
-        if (media.isVideo) return@withContext api.upload(media.file, media.type)
+        if (media.isVideo) return@withContext api.upload(media.file, media.type, rid, key, progress)
         // Re-render at full export resolution. Only the final JPEG leaves the app.
         val photo = decodePhoto(media.file, 2048)
         val result = try {
@@ -206,7 +209,8 @@ internal suspend fun uploadMedia(api: GardenApi, media: Import, edit: PhotoEdit)
                     throw IOException("保存照片失败，请重试")
                 }
             }
-            api.upload(encoded, "image/jpeg")
+            currentCoroutineContext().ensureActive()
+            api.upload(encoded, "image/jpeg", rid, key, progress)
         } finally {
             result.recycle()
             encoded.delete()
@@ -236,7 +240,9 @@ internal fun rememberMediaDirectory(api: GardenApi, personId: Long): File {
     return directory
 }
 
-internal suspend fun loadMedia(api: GardenApi, id: Long, destination: File) = withContext(Dispatchers.IO) {
+internal suspend fun loadMedia(
+    api: GardenApi, id: Long, destination: File, progress: ((Int) -> Unit)? = null
+) = withContext(Dispatchers.IO) {
     if (destination.length() > 0L) {
         destination.setLastModified(System.currentTimeMillis())
         return@withContext
@@ -245,7 +251,7 @@ internal suspend fun loadMedia(api: GardenApi, id: Long, destination: File) = wi
     parent.mkdirs()
     val temp = File.createTempFile("download-", ".part", parent)
     try {
-        api.download(id, temp)
+        api.download(id, temp, progress)
         currentCoroutineContext().ensureActive()
         if (temp.length() == 0L || !temp.renameTo(destination)) throw IOException("下载失败，请重试")
         // Keep at most 96 MiB / 40 complete files in this feed. A retained

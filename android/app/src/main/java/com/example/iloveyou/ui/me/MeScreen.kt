@@ -75,7 +75,8 @@ private fun Avatar(emoji: String, outfit: String, modifier: Modifier = Modifier)
 }
 
 @Composable
-fun ProfilePage(model: SessionViewModel, name: String, id: Long, ideal: Boolean, profile: JSONObject) {
+internal fun ProfileNotes(model: SessionViewModel, name: String, id: Long, ideal: Boolean,
+                          profile: JSONObject, look: Look?) {
     val mine = id == 0L
     val emoji = profile.optString("emoji").ifBlank { if (mine) "🐰" else if (ideal) "🦊" else "🐱" }
     val outfit = profile.optString("outfit").ifBlank { if (mine) "朱砂" else "松青" }
@@ -84,22 +85,14 @@ fun ProfilePage(model: SessionViewModel, name: String, id: Long, ideal: Boolean,
     val second = if (mine) "我想练习的事" else if (ideal) "从今天开始" else "还在磨合的地方"
     val bio = profile.optString("bio")
     val hero = profile.optString("ideal")
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 17.dp)
-        .padding(top = 7.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(27.dp)).background(Milk)
             .border(.8.dp, Rule, RoundedCornerShape(27.dp)).clickable { editing = true }) {
-            Box(Modifier.fillMaxWidth().height(194.dp), contentAlignment = Alignment.Center) {
-                Image(painterResource(R.drawable.valley), null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
-                FallingPetals(Modifier.matchParentSize())
-                Avatar(emoji, outfit, Modifier.size(120.dp).align(Alignment.BottomCenter).offset(y = (-10).dp))
-                Row(Modifier.align(Alignment.TopEnd).padding(12.dp)
-                    .background(Milk.copy(.92f), CircleShape).padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.Edit, null, Modifier.size(16.dp), tint = Ink)
-                    Text(" 编辑画像", fontSize = 13.sp, color = Ink)
+            Column(Modifier.padding(17.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Outlined.Edit, null, Modifier.size(16.dp), tint = Rose)
+                    Text(" 编辑画像", fontSize = 14.sp, color = Rose)
                 }
-            }
-            Column(Modifier.padding(19.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(name, Modifier.weight(1f, false), fontFamily = BrushFont, fontSize = 29.sp,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -132,7 +125,7 @@ fun ProfilePage(model: SessionViewModel, name: String, id: Long, ideal: Boolean,
             }
         }
     }
-    if (editing) ProfileEditor(model, id, profile, emoji, outfit, ideal, first, second) { editing = false }
+    if (editing) ProfileEditor(model, id, profile, emoji, outfit, ideal, first, second, look) { editing = false }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -164,7 +157,8 @@ private fun List<String>.including(input: String): List<String> {
 
 @Composable
 private fun ProfileEditor(model: SessionViewModel, id: Long, profile: JSONObject, initialEmoji: String,
-                          initialOutfit: String, ideal: Boolean, first: String, second: String, close: () -> Unit) {
+                          initialOutfit: String, ideal: Boolean, first: String, second: String, look: Look?,
+                          close: () -> Unit) {
     var emoji by rememberSaveable { mutableStateOf(initialEmoji) }
     var outfit by rememberSaveable { mutableStateOf(initialOutfit) }
     var bio by rememberSaveable { mutableStateOf(profile.optString("bio")) }
@@ -189,6 +183,9 @@ private fun ProfileEditor(model: SessionViewModel, id: Long, profile: JSONObject
             !discard
         }
     }) {
+        if (look != null) {
+            CharacterArt(look, Modifier.align(Alignment.CenterHorizontally).size(104.dp,130.dp))
+        } else Column {
         Box(Modifier.fillMaxWidth().height(139.dp).clip(RoundedCornerShape(22.dp)), contentAlignment = Alignment.Center) {
             Image(painterResource(R.drawable.valley), null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
             Avatar(emoji, outfit, Modifier.size(120.dp))
@@ -209,6 +206,7 @@ private fun ProfileEditor(model: SessionViewModel, id: Long, profile: JSONObject
                     Text(name, fontSize = 12.sp, color = Quiet)
                 }
             }
+        }
         }
         SheetInput(bio, when { ideal -> "我最想成为的样子"; id == 0L -> "最近的我与我的感受"; else -> "我眼中的你" },
             3000, 2, enabled = !saving) { bio = it }

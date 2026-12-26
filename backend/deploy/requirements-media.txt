@@ -1,0 +1,9 @@
+# Separate interpreter for the film subprocess. Ubuntu 3.12 or the local Mac 3.9 environment.
+av==15.1.0 ; python_version == "3.9"
+av==16.1.0 ; python_version >= "3.10"
+numpy==1.26.4
+Pillow==11.3.0
+opencv-contrib-python==4.11.0.86
+mediapipe==0.10.32
+skia-python==144.1
+imageio-ffmpeg==0.6.0

@@ -1,5 +1,7 @@
 pluginManagement {
     repositories {
+        val localCache = rootDir.resolve(".gradle/pair-maven")
+        if (localCache.isDirectory) maven { url = localCache.toURI() }
         google {
             content {
                 includeGroupByRegex("com\\.android.*")
@@ -17,6 +19,8 @@ plugins {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
+        val localCache = rootDir.resolve(".gradle/pair-maven")
+        if (localCache.isDirectory) maven { url = localCache.toURI() }
         google()
         mavenCentral()
     }

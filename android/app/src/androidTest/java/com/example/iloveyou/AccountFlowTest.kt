@@ -34,7 +34,7 @@ class AccountFlowTest {
         marker(if (online) "online" else "offline")
         ui.waitUntil(12000) {
             val reachable = runCatching {
-                val c = URL("http://10.0.2.2:8765/health").openConnection()
+                val c = URL("${BuildConfig.API_BASE}/health").openConnection()
                 c.connectTimeout = 600
                 c.readTimeout = 600
                 c.getInputStream().use { it.read() }
@@ -55,8 +55,17 @@ class AccountFlowTest {
 
     private fun tap(text: String) {
         await(text)
-        ui.onNode(hasText(text) and hasClickAction()).performClick()
+        val action = if (text == "我") isSelectable() else hasClickAction()
+        ui.onNode(hasText(text) and action).performClick()
         ui.waitForIdle()
+    }
+
+    private fun readYou(prompt: String) {
+        ui.waitUntil(12000) { ui.onAllNodesWithTag("person1").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithTag("person1").performClick()
+        await(prompt)
+        ui.onNodeWithContentDescription("关闭").performClick()
+        ui.waitUntil(5000) { ui.onAllNodesWithContentDescription("关闭").fetchSemanticsNodes().isEmpty() }
     }
 
     private fun field(tag: String, value: String) {
@@ -170,7 +179,7 @@ class AccountFlowTest {
         await("理想中的自己")
         marker("plant")
         tap("你")
-        await("未来的我会过着怎样的生活？")
+        readYou("未来的我会过着怎样的生活？")
         openMenu()
         await("已登录 · 小雨")
         for (page in listOf("设置", "帮助文档", "教程")) {
@@ -181,6 +190,7 @@ class AccountFlowTest {
         }
         marker("switched")
         tap("退出登录")
+        tap("确认退出")
         await("注册")
         ui.waitUntil(10000) {
             ui.onAllNodes(hasText("注册") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
@@ -197,7 +207,7 @@ class AccountFlowTest {
         selected("我")
         await("小月")
         tap("你")
-        await("你眼中的小林是个怎样的人？")
+        readYou("你眼中的小林是个怎样的人？")
         openMenu()
         await("已登录 · 小月")
         tap("切换「你」")
@@ -205,6 +215,7 @@ class AccountFlowTest {
         marker("secondAccount")
         service(false)
         tap("退出登录")
+        tap("确认退出")
         await("已在本机退出，未能确认服务端会话是否已撤销。")
         service(true)
         form("小月")
@@ -236,6 +247,7 @@ class AccountFlowTest {
         selected("植物")
         openMenu()
         tap("退出登录")
+        tap("确认退出")
         ui.waitUntil(10000) {
             ui.onAllNodes(hasText("登录") and isEnabled()).fetchSemanticsNodes().isNotEmpty()
         }
@@ -244,7 +256,7 @@ class AccountFlowTest {
         selected("我")
         await("小月")
         tap("你")
-        await("你眼中的小林是个怎样的人？")
+        readYou("你眼中的小林是个怎样的人？")
         ui.onNodeWithText("已登录 · 小雨").assertDoesNotExist()
         marker("sameProcess")
         marker("expire")
@@ -279,7 +291,8 @@ class AccountFlowTest {
         ui.onNodeWithContentDescription("关闭").performScrollTo().performClick()
         tap("继续编辑")
         ui.onNodeWithText("保存画像").performScrollTo().performClick()
-        await(label)
+        ui.waitUntil(12000) { ui.onAllNodes(hasText(label) and !hasSetTextAction()).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText(label).performScrollTo().assertIsDisplayed()
         tap("智能体")
         val message = "一起走了很远的路，我很开心。"
         ui.onNode(hasSetTextAction()).performTextReplacement(message)
@@ -293,7 +306,7 @@ class AccountFlowTest {
         tap("你")
         await("未来的我")
         tap("我")
-        await(label)
+        ui.onNodeWithText(label).performScrollTo().assertIsDisplayed()
         tap("日常点滴")
         await("今天用十分钟写下自己的优点。原来承认自己做得好，也需要一点勇气。")
         marker("account-and-subject-split")

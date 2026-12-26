@@ -1,5 +1,4 @@
 import hashlib
-import os
 import secrets
 from datetime import timedelta, timezone
 from typing import Annotated
@@ -14,6 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db.database import LoginSession, Relationship, User, begin_change, get_db, utc_now
+from app.environment import BETA, DEVELOPMENT
 
 router = APIRouter(prefix="/auth")
 Database = Annotated[Session, Depends(get_db)]
@@ -23,13 +23,20 @@ dummy_hash = hasher.hash(secrets.token_urlsafe())
 
 
 class Credentials(BaseModel):
-    username: str = Field(min_length=1)
-    password: SecretStr = Field(min_length=1)
+    username: str = Field(min_length=1, max_length=32 if BETA else None)
+    password: SecretStr = Field(min_length=8 if BETA else 1, max_length=128 if BETA else None)
 
     @field_validator("username", mode="before")
     @classmethod
     def trim(cls, value):
         return value.strip() if isinstance(value, str) else value
+
+    @field_validator("password")
+    @classmethod
+    def reject_blank(cls, value: SecretStr):
+        if BETA and value.get_secret_value().isspace():
+            raise ValueError("blank password")
+        return value
 
 
 def digest(token: str) -> str:
@@ -56,7 +63,7 @@ def register(data: Credentials, db: Database):
         if "users.username" not in str(exc.orig):
             raise
         raise HTTPException(409, "用户名已被使用") from None
-    if os.getenv("ILOVEYOU_ENV", "development") == "development":
+    if DEVELOPMENT:
         db.add_all([
             Relationship(owner_id=user.id, display_name="小林", kind="other"),
             Relationship(owner_id=user.id, display_name="理想中的自己", kind="ideal_self"),

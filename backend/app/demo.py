@@ -1,4 +1,4 @@
-"""An isolated, fictional garden for a local demonstration."""
+"""An isolated, fictional garden for demonstration sessions."""
 
 from datetime import timedelta
 import os
@@ -9,10 +9,14 @@ from shutil import copyfile
 from fastapi import APIRouter, HTTPException
 
 from app.db.database import Relationship, User, utc_now
+from app.db.frames import ProfileExtras
 from app.db.garden import Exchange, Media, Moment, Profile, Water
+from app.environment import DEMO_ENABLED, RULE_SOURCE
 from app.modules.auth.router import Database, hasher, issue_session
+from app.modules.me.extras import Extras, FrameTag, Look
 from app.modules.media.router import media_file
 from app.modules.plants.growth import local_day
+from app.modules.portraits.archive import SampleGarden
 
 router = APIRouter()
 BASE = Path(__file__).resolve().parents[1]
@@ -20,6 +24,9 @@ SAMPLES = {
     0: (BASE / "demo.jpg", "image/jpeg", "clean.3d"),
     2: (BASE / "demo.mp4", "video/mp4", "cover=500"),
 }
+
+if os.getenv("ILOVEYOU_GESTURE_DEMO") == "1":
+    SAMPLES[2] = (BASE / "demo-hand.mp4", "video/mp4", "cover=2600")
 
 
 def portraits(db: Database, uid: int, friend: int, ideal: int):
@@ -48,6 +55,44 @@ def portraits(db: Database, uid: int, friend: int, ideal: int):
     ])
 
 
+def frame_portraits(db: Database, uid: int, friend: int, ideal: int):
+    me = Extras(
+        avatar=Look(style="chibi", hair=3, hat=1, eyes=1, face=1, top=3, bottom=3,
+                    prop="book", propTagId="street"),
+        tags=[
+            FrameTag(id="street", label="扫街", category="interest", source="library",
+                     topic="photography", pinned=True, note="收集路口的光影，把走过的小巷写进本子里。"),
+            FrameTag(id="walk", label="说走就走", category="trait", source="library",
+                     axis="plan", side="b", pinned=True, note="我最期待路口那条没走过的小巷。"),
+        ],
+    )
+    you = Extras(
+        avatar=Look(style="chibi", glasses=1, top=3, color=1, pantsColor=1,
+                    prop="camera", propTagId="light", emoji="🦊"),
+        tags=[
+            FrameTag(id="light", label="出片担当", category="skill", source="library",
+                     topic="photography", perspective="observed", pinned=True,
+                     note="那天下午，你绕到树的另一边，等阳光照透了花瓣。"),
+            FrameTag(id="route", label="攻略党", category="trait", source="library",
+                     axis="plan", side="a", perspective="observed", pinned=True,
+                     note="你总能提前找好观景台，连下雨的备选路线都想好了。"),
+        ],
+    )
+    future = Extras(
+        avatar=Look(style="illustration", hair=4, top=1, jacket=1, bottom=1,
+                    color=5, pantsColor=7, emoji="🐱"),
+        tags=[
+            FrameTag(id="detail", label="观察入微", category="trait", perspective="ideal",
+                     pinned=True, note="走慢一点，看看平常容易错过的美好。"),
+            FrameTag(id="story", label="出片担当", category="skill", source="library",
+                     topic="photography", perspective="ideal", pinned=True,
+                     note="想用三张照片讲好一次旅行的故事。"),
+        ],
+    )
+    for subject, extras in [(0, me), (friend, you), (ideal, future)]:
+        db.add(ProfileExtras(user_id=uid, subject=subject, revision=1, details=extras.model_dump()))
+
+
 def seed_notes(db: Database, user: User, friend: Relationship, ideal: Relationship,
                files: list[Path]):
     now = utc_now()
@@ -65,6 +110,8 @@ def seed_notes(db: Database, user: User, friend: Relationship, ideal: Relationsh
             relationship_id=friend.id, client_id=f"garden-{days}", kind=kind,
             text=text, repair=repair, created_at=now - timedelta(days=days),
         )
+        if days == 2 and SAMPLES[2][0].name == "demo-hand.mp4":
+            story.text = "试试指尖开梅。选两条回忆，看双手拉开相纸，再挥手翻页。"
         if days in SAMPLES and SAMPLES[days][0].is_file():
             source, mime, effect = SAMPLES[days]
             file = media_file()
@@ -91,23 +138,25 @@ def seed_notes(db: Database, user: User, friend: Relationship, ideal: Relationsh
 
 @router.post("/demo")
 def demo(db: Database):
-    if os.getenv("ILOVEYOU_ENV", "development") != "development":
-        raise HTTPException(404, "体验花园仅在本地开放")
+    if not DEMO_ENABLED:
+        raise HTTPException(404, "体验花园未开放")
     user = User(username=f"阿梨·{secrets.token_hex(3)}",
                 password_hash=hasher.hash(secrets.token_urlsafe()))
     db.add(user)
     db.flush()
+    db.add(SampleGarden(user_id=user.id))
     friend = Relationship(owner_id=user.id, display_name="小林", kind="other")
     ideal = Relationship(owner_id=user.id, display_name="理想中的自己", kind="ideal_self")
     db.add_all([friend, ideal])
     db.flush()
     portraits(db, user.id, friend.id, ideal.id)
+    frame_portraits(db, user.id, friend.id, ideal.id)
     db.add_all([
         Exchange(user_id=user.id, question="有时候，我就是想有人听我说完。",
-                 answer="那我们先不急着找答案。想从今天的哪一刻讲起？", source="本地陪伴"),
+                 answer="那我们先不急着找答案。想从今天的哪一刻讲起？", source=RULE_SOURCE + "陪伴"),
         Exchange(user_id=user.id, question="晚饭又改了时间。明明只是晚了一点，我却很失落。",
                  answer="你为这顿饭留出了时间，也期待着见面。试试把期待说出来：「我今天很想和你一起吃饭，下次变动时可以早点告诉我吗？」",
-                 source="本地陪伴"),
+                 source=RULE_SOURCE + "陪伴"),
     ])
     files = []
     committed = False

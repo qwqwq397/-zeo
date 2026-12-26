@@ -1,14 +1,18 @@
 package com.example.iloveyou.data.repository
 
 import com.example.iloveyou.BuildConfig
+import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONException
@@ -24,11 +28,62 @@ fun JSONObject.words(key: String): List<String> {
     return List(array.length()) { array.getString(it) }
 }
 
+class GardenHttpError(val status: Int, message: String) : IOException(message)
+
 class GardenApi(val userId: Long, private val token: String, private val expired: () -> Unit) {
     suspend fun get(path: String) = exchange(path) { readJson(it) }
 
+    // Use the authenticated connection. No public model URL or persistent model cache.
+    internal suspend fun portraitBytes(rid: Long, key: String, cover: Boolean): ByteArray {
+        require(key.matches(Regex("[0-9a-f]{32}")))
+        val kind = if (cover) "cover" else "model"
+        val expected = if (cover) "image/jpeg" else "model/gltf-binary"
+        val limit = if (cover) 512 * 1024 else 24 * 1024 * 1024
+        val context = currentCoroutineContext()
+        return exchange("relationships/$rid/portraits/$key/$kind") { connection ->
+            val length = connection.contentLengthLong
+            if (connection.contentType?.substringBefore(';') != expected || length > limit) {
+                throw IOException("立体回忆的文件格式或大小不支持")
+            }
+            connection.inputStream.use { input ->
+                val out = ByteArrayOutputStream(length.toInt().coerceIn(4096, limit))
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    context.ensureActive()
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    if (out.size() + n > limit) throw IOException("模型太大，暂时无法在手机上打开")
+                    out.write(buffer, 0, n)
+                }
+                if (out.size() == 0 || (length >= 0 && out.size().toLong() != length)) {
+                    throw IOException("档案下载未完成")
+                }
+                out.toByteArray()
+            }
+        }
+    }
+
     suspend fun post(path: String, body: JSONObject = JSONObject()): JSONObject =
-        exchange(path, jsonBody(body), ::readJson)
+        exchange(path, jsonBody(body), receive = ::readJson)
+
+    suspend fun plumPost(path: String, body: JSONObject): JSONObject = post(path, body)
+
+    suspend fun plumGet(path: String): JSONObject = get(path)
+
+    suspend fun plumDelete(path: String): JSONObject =
+        exchange(path, method = "DELETE", receive = ::readJson)
+
+    suspend fun plumDownload(path: String, destination: File) = withContext(Dispatchers.IO) {
+        val parent = requireNotNull(destination.absoluteFile.parentFile).apply { mkdirs() }
+        val temp = File.createTempFile("plum-", ".part", parent)
+        try {
+            downloadPath(path, temp)
+            currentCoroutineContext().ensureActive()
+            if (temp.length() == 0L || !temp.renameTo(destination)) throw IOException("保存失败，请重试")
+        } finally {
+            temp.delete()
+        }
+    }
 
     suspend fun film(id: Long, body: JSONObject, destination: File) {
         exchange("film/$id", jsonBody(body)) { connection ->
@@ -45,17 +100,42 @@ class GardenApi(val userId: Long, private val token: String, private val expired
         connection.outputStream.use { it.write(bytes) }
     }
 
-    suspend fun upload(file: File, mime: String): Long = exchange("media", send = { connection ->
-        connection.setRequestProperty("Content-Type", mime)
-        connection.setFixedLengthStreamingMode(file.length())
-        connection.outputStream.use { output ->
-            file.inputStream().use { it.copyTo(output, 65536) }
-        }
-    }) { readJson(it).getLong("id") }
-
-    suspend fun download(id: Long, file: File) {
+    suspend fun upload(
+        file: File, mime: String, rid: Long, key: String, progress: (Int) -> Unit
+    ): Long {
         val context = currentCoroutineContext()
-        exchange("media/$id") { connection ->
+        return exchange("media", send = { connection ->
+            val size = file.length()
+            if (size <= 0) throw IOException("草稿文件已失效，请重新选择")
+            connection.setRequestProperty("Content-Type", mime)
+            connection.setRequestProperty("X-Relationship-Id", rid.toString())
+            connection.setRequestProperty("Idempotency-Key", key)
+            connection.setFixedLengthStreamingMode(size)
+            connection.outputStream.use { output ->
+                file.inputStream().use { input ->
+                    val buffer = ByteArray(65536)
+                    var sent = 0L
+                    while (true) {
+                        context.ensureActive()
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        output.write(buffer, 0, n)
+                        sent += n
+                        progress((sent * 100 / size).toInt().coerceIn(0, 100))
+                    }
+                }
+            }
+        }) { readJson(it).getLong("id") }
+    }
+
+    suspend fun download(id: Long, file: File, progress: ((Int) -> Unit)? = null) =
+        downloadPath("media/$id", file, progress)
+
+    private suspend fun downloadPath(path: String, file: File, progress: ((Int) -> Unit)? = null) {
+        val context = currentCoroutineContext()
+        exchange(path) { connection ->
+            val length = connection.contentLengthLong
+            var received = 0L
             file.outputStream().use { output ->
                 connection.inputStream.use { input ->
                     val buffer = ByteArray(65536)
@@ -64,9 +144,12 @@ class GardenApi(val userId: Long, private val token: String, private val expired
                         val count = input.read(buffer)
                         if (count < 0) break
                         output.write(buffer, 0, count)
+                        received += count
+                        if (length > 0) progress?.invoke((received * 100 / length).toInt().coerceIn(0, 100))
                     }
                 }
             }
+            if (length >= 0 && received != length) throw IOException("下载未完成，请重试")
         }
     }
 
@@ -118,35 +201,41 @@ class GardenApi(val userId: Long, private val token: String, private val expired
     private suspend fun <T> exchange(
         path: String,
         send: ((HttpURLConnection) -> Unit)? = null,
+        method: String = if (send == null) "GET" else "POST",
         receive: (HttpURLConnection) -> T
     ): T = withContext(Dispatchers.IO) {
         val connection = authorizedConnection(path)
+        // Close active reads/writes on cancellation, not just after their socket timeout.
+        val closer = launch(start = CoroutineStart.UNDISPATCHED) {
+            try { awaitCancellation() } finally { connection.disconnect() }
+        }
         try {
+            ensureActive()
+            connection.requestMethod = method
             if (send != null) {
-                connection.requestMethod = "POST"
                 connection.doOutput = true
                 send(connection)
             }
             val code = connection.responseCode
             if (code == 401) {
                 withContext(Dispatchers.Main) { expired() }
-                throw IOException("登录已过期")
+                throw GardenHttpError(401, "登录已过期")
             }
             if (code !in 200..299) {
                 val message = connection.errorStream?.bufferedReader()?.use { reader ->
                     runCatching { JSONObject(reader.readText()).optString("detail") }.getOrNull()
                 }
-                throw IOException(message?.takeIf { it.isNotBlank() } ?: "请求失败，请稍后重试")
+                throw GardenHttpError(code, message?.takeIf { it.isNotBlank() } ?: "请求失败，请稍后重试")
             }
             receive(connection)
         } catch (e: java.net.SocketTimeoutException) {
             throw IOException("等待超时，请检查网络后重试", e)
         } catch (e: java.net.ConnectException) {
-            throw IOException("无法连接梅间，请检查本机服务", e)
+            throw IOException("无法连接梅间，请检查网络后重试", e)
         } catch (e: JSONException) {
             throw IOException("暂时无法读取数据，请稍后重试", e)
         } finally {
-            connection.disconnect()
+            closer.cancel()
         }
     }
 }

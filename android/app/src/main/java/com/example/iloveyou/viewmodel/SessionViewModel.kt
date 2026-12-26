@@ -1,10 +1,14 @@
 package com.example.iloveyou.viewmodel
 
+import android.app.Application
+import android.content.Context
+import android.content.SharedPreferences
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.lifecycle.ViewModel
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.iloveyou.BuildConfig
 import com.example.iloveyou.R
 import com.example.iloveyou.data.repository.Account
 import com.example.iloveyou.data.repository.AccountRepository
@@ -13,16 +17,39 @@ import com.example.iloveyou.data.repository.Relationship
 import com.example.iloveyou.ui.components.MainTab
 import com.example.iloveyou.data.repository.GardenApi
 import com.example.iloveyou.data.repository.rows
-import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 import java.io.IOException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.properties.ReadWriteProperty
+import kotlin.reflect.KProperty
 
 enum class Entry { Welcome, Register, Login }
 
-class SessionViewModel : ViewModel() {
+private class DeviceSwitch(
+    private val preferences: SharedPreferences,
+    private val key: String,
+    fallback: Boolean
+) : ReadWriteProperty<Any?, Boolean> {
+    private var value by mutableStateOf(preferences.getBoolean(key, fallback))
+    override fun getValue(thisRef: Any?, property: KProperty<*>) = value
+    override fun setValue(thisRef: Any?, property: KProperty<*>, value: Boolean) {
+        this.value = value
+        preferences.edit().putBoolean(key, value).apply()
+    }
+}
+
+internal fun betaRegistrationError(username: String, password: String): Int? {
+    val name = username.trim()
+    return when {
+        name.codePointCount(0, name.length) !in 1..32 -> R.string.username_length
+        password.isBlank() || password.codePointCount(0, password.length) !in 8..128 -> R.string.password_length
+        else -> null
+    }
+}
+
+class SessionViewModel(application: Application) : AndroidViewModel(application) {
     private val api = AccountRepository()
     private var token: String? = null
     private var request: Job? = null
@@ -43,8 +70,21 @@ class SessionViewModel : ViewModel() {
         private set
     var isDemo by mutableStateOf(false)
         private set
-    var night by mutableStateOf(false)
-    var breeze by mutableStateOf(true)
+    // Device preferences are intentionally separate from credentials and user content.
+    private val preferences = application.getSharedPreferences("garden_display", Context.MODE_PRIVATE)
+    var night by DeviceSwitch(preferences, "night", false)
+    var breeze by DeviceSwitch(preferences, "breeze", true)
+    var reduceMotion by DeviceSwitch(preferences, "reduceMotion", false)
+    var protectScreen by DeviceSwitch(preferences, "protectScreen", false)
+    var startTab by mutableStateOf(preferences.getString("startTab", null)?.let { name ->
+        MainTab.entries.find { it.name == name }
+    })
+        private set
+
+    fun chooseStartTab(next: MainTab?) {
+        startTab = next
+        preferences.edit().putString("startTab", next?.name).apply()
+    }
     val displayName get() = if (isDemo) "阿梨" else account?.username.orEmpty()
     var tab by mutableStateOf(MainTab.Me)
     var items by mutableStateOf<List<Relationship>>(emptyList())
@@ -88,8 +128,11 @@ class SessionViewModel : ViewModel() {
     fun submit(demo: Boolean = false, requestAccess: (() -> Unit)? = null) {
         if (busy || (!demo && entry == Entry.Welcome) || account != null) return
         val register = entry == Entry.Register
+        val validation = if (!demo && register && BuildConfig.BUILD_TYPE == "beta")
+            betaRegistrationError(username, password) else null
         message = when {
             demo -> null
+            validation != null -> validation
             username.isBlank() || password.isEmpty() || (register && confirmation.isEmpty()) ->
                 R.string.required
             register && password != confirmation -> R.string.mismatch
@@ -105,7 +148,7 @@ class SessionViewModel : ViewModel() {
             try {
                 token = if (demo) api.demo() else api.authenticate(register, username.trim(), password)
                 isDemo = demo
-                if (demo) tab = MainTab.Plant
+                tab = startTab ?: if (demo) MainTab.Plant else MainTab.Me
                 username = ""
                 password = ""
                 confirmation = ""
@@ -285,8 +328,6 @@ class SessionViewModel : ViewModel() {
         account = null
         tab = MainTab.Me
         isDemo = false
-        night = false
-        breeze = true
         items = emptyList()
         selectedId = null
         verifying = false
@@ -296,6 +337,9 @@ class SessionViewModel : ViewModel() {
     }
 
     private fun unauthorized(e: IOException) = e is ApiError && e.status == 401
-    private fun errorText(e: IOException) =
-        if (e is ApiError) R.string.failed else R.string.unavailable
+    private fun errorText(e: IOException) = when ((e as? ApiError)?.status) {
+        429 -> R.string.too_many_requests
+        null -> R.string.unavailable
+        else -> R.string.failed
+    }
 }

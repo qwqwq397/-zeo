@@ -27,6 +27,19 @@ class Media(Base):
     created_at: Mapped[datetime] = mapped_column(default=utc_now)
 
 
+class MediaReceipt(Base):
+    """Optional scoped upload ticket. New table keeps old Media rows valid."""
+    __tablename__ = "media_receipts"
+    owner_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    relationship_id: Mapped[int] = mapped_column(ForeignKey("relationships.id"), primary_key=True)
+    request_key: Mapped[str] = mapped_column(primary_key=True)
+    media_id: Mapped[int | None] = mapped_column(
+        ForeignKey("media.id", ondelete="SET NULL"), unique=True
+    )
+    digest: Mapped[str]
+    expires_at: Mapped[datetime]
+
+
 class Moment(Base):
     __tablename__ = "moments"
     __table_args__ = (

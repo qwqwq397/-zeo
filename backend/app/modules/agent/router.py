@@ -6,6 +6,7 @@ from sqlalchemy import delete, select
 
 from app.db.database import begin_change
 from app.db.garden import ChatRevision, Exchange
+from app.environment import RULE_SOURCE
 from app.integrations import deepseek
 from app.modules.agent import companion, photo
 from app.modules.auth.router import CurrentSession, Database, resume_change
@@ -46,7 +47,7 @@ def polish(data: Draft, session: CurrentSession):
     ], limit=800)
     if suggestion and len(suggestion) <= 6000:
         return {"text": suggestion, "source": deepseek.provider()}
-    return {"text": companion.polish(data.text, data.kind), "source": "本地润色"}
+    return {"text": companion.polish(data.text, data.kind), "source": RULE_SOURCE + "润色"}
 
 
 @router.get("/chat")
@@ -79,7 +80,7 @@ def chat(data: ChatMessage, db: Database, session: CurrentSession):
     # Free up the pooled connection before the optional network request.
     db.rollback()
     reply = deepseek.complete(CHAT_STYLE, context)
-    source = deepseek.provider() if reply else "本地陪伴"
+    source = deepseek.provider() if reply else RULE_SOURCE + "陪伴"
     if not reply:
         reply = companion.respond(data.text, last_question)
 

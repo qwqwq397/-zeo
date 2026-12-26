@@ -14,15 +14,33 @@ android {
         applicationId = "com.example.iloveyou.meijian"
         minSdk = 24
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 11
+        versionName = "1.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    val isolated = providers.gradleProperty("isolatedTests").orNull == "true"
     buildTypes {
         debug {
-            buildConfigField("String", "API_BASE", "\"http://10.0.2.2:8765\"")
+            // Isolated instrumentation must never reuse the developer's session or database.
+            if (isolated) applicationIdSuffix = ".isolated"
+            val port = if (isolated) 18766 else 8765
+            buildConfigField("String", "API_BASE", "\"http://10.0.2.2:$port\"")
+        }
+        create("pai") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".pai"
+            matchingFallbacks += listOf("debug")
+            buildConfigField("String", "API_BASE", "\"http://10.0.2.2:18765\"")
+        }
+        create("beta") {
+            applicationIdSuffix = ".beta"
+            versionNameSuffix = "-beta.1"
+            isDebuggable = false
+            matchingFallbacks += listOf("release")
+            ndk { abiFilters += "arm64-v8a" }
+            buildConfigField("String", "API_BASE", "\"https://47.110.65.253:18443\"")
         }
         release {
             buildConfigField("String", "API_BASE", "\"https://api.example.invalid\"")
@@ -57,11 +75,18 @@ dependencies {
     implementation(libs.androidx.exifinterface)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.viewmodel.ktx)
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
+    implementation("com.google.mediapipe:tasks-vision:0.10.26")
+    val filament = "1.68.3"
+    implementation("com.google.android.filament:filament-android:$filament")
+    implementation("com.google.android.filament:gltfio-android:$filament")
+    implementation("com.google.android.filament:filament-utils-android:$filament")
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     androidTestImplementation(libs.androidx.espresso.core)
     constraints {
+        implementation("com.google.errorprone:error_prone_annotations:2.36.0")
         androidTestImplementation("com.google.errorprone:error_prone_annotations:2.36.0")
     }
     androidTestImplementation(libs.androidx.junit)

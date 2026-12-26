@@ -24,8 +24,13 @@ class GardenTest(HttpTestCase):
     def garden(self):
         return self.call(f"garden/{self.left}", token=self.alice)
 
-    def binary(self, token, mid=None, *, body=None, mime="image/jpeg", byte_range=None, status=200):
+    def binary(self, token, mid=None, *, body=None, mime="image/jpeg", byte_range=None, status=200,
+               rid=None, key=None):
         headers = {"Content-Type": mime, "Authorization": "Bearer " + token}
+        if key:
+            headers["Idempotency-Key"] = key
+        if rid:
+            headers["X-Relationship-Id"] = str(rid)
         if byte_range:
             headers["Range"] = byte_range
         url = f"{self.base}/api/v1/media"
@@ -95,10 +100,12 @@ class GardenTest(HttpTestCase):
 
     def test_media_access_and_video_range(self):
         self.binary(self.alice, body=b"not an image", status=415)
-        video = b"\x00\x00\x00\x18ftypmp42" + bytes(range(255)) * 600
+        invalid = b"\x00\x00\x00\x18ftypmp42" + bytes(range(255)) * 600
+        self.binary(self.alice, body=invalid, mime="video/mp4", status=415)
+        video = (Path(__file__).resolve().parents[1] / "demo.mp4").read_bytes()
         mid = json.loads(self.binary(self.alice, body=video, mime="video/mp4"))["id"]
         self.binary(self.bob, mid, status=404)
-        self.binary(self.alice, mid, byte_range="bytes=200000-", status=416)
+        self.binary(self.alice, mid, byte_range=f"bytes={len(video)}-", status=416)
         self.assertEqual(video, self.binary(self.alice, mid))
         self.assertEqual(video[2:12], self.binary(self.alice, mid, byte_range="bytes=2-11", status=206))
         self.assertEqual(video[-256:], self.binary(self.alice, mid, byte_range="bytes=-256", status=206))
@@ -112,7 +119,7 @@ class GardenTest(HttpTestCase):
         self.assertFalse(list(self.path.parent.rglob("*.asset")))
 
     def test_restarted_server_only_reclaims_old_unattached_media(self):
-        photo = b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/hcQAAAAASUVORK5CYII=")
+        photo = b64decode("iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAFElEQVR4nGP836nFAAZMEIqBgQEAH5UBtmdtrqMAAAAASUVORK5CYII=")
         retained, lost, draft = [
             json.loads(self.binary(self.alice, body=photo, mime="image/png"))["id"]
             for _ in range(3)
@@ -129,6 +136,69 @@ class GardenTest(HttpTestCase):
         self.assertEqual(self.binary(self.alice, draft), photo)
         self.binary(self.alice, lost, status=404)
         self.assertEqual(len(list(self.path.parent.rglob("*.asset"))), 2)
+
+    def test_scoped_upload_replay_expiry_and_deletion(self):
+        photo = (Path(__file__).resolve().parents[1] / "demo.jpg").read_bytes()
+        other = self.call("relationships", token=self.alice)["items"][1]["id"]
+        params = dict(body=photo, rid=self.left, key="retry.1")
+        self.binary(self.bob, **params, status=404)
+        self.binary(self.alice, body=photo, key="only-key", status=422)
+        self.binary(self.alice, body=photo, rid=other, status=422)
+        self.binary(self.alice, body=photo[:500], mime="image/jpeg", status=415)
+        self.binary(self.alice, body=photo, mime="image/png", status=415)
+        self.assertFalse(list(self.path.parent.rglob("*.asset")))
+        with ThreadPoolExecutor(3) as pool:
+            replies = list(pool.map(lambda _: json.loads(self.binary(self.alice, **params)), range(3)))
+        self.assertEqual(replies, [replies[0]] * 3)
+        self.assertIn("expires_at", replies[0])
+        self.assertEqual(len(list(self.path.parent.rglob("*.asset"))), 1)
+        self.assertFalse(list(self.path.parent.rglob("*.part")))
+        self.binary(self.alice, **dict(params, body=photo + b"extra"), status=409)
+        mid = replies[0]["id"]
+        second = json.loads(self.binary(self.alice, **dict(params, rid=other)))["id"]
+        self.assertNotEqual(mid, second)
+        body = {"kind": "sweet", "client_id": "photo", "media_id": mid}
+        self.call(f"moments/{other}", body, self.alice, 404)
+        entry = self.call(f"moments/{self.left}", body, self.alice)
+        self.assertEqual(entry, self.call(f"moments/{self.left}", body, self.alice))
+        self.call(f"moments/{entry['id']}/delete", {}, self.alice)
+        self.binary(self.alice, **params, status=410)
+        self.db.execute("UPDATE media_receipts SET expires_at='2000-01-01 00:00:00'")
+        self.db.commit()
+        self.binary(self.alice, second, status=404)
+        self.call(f"moments/{other}", dict(body, media_id=second), self.alice, 410)
+        self.assertEqual(len(list(self.path.parent.rglob("*.asset"))), 1)
+
+    def test_read_only_detail_and_scoped_cursor(self):
+        other = self.call("relationships", token=self.alice)["items"][1]["id"]
+        entries = [self.call(f"moments/{self.left}", {
+            "client_id": str(n), "kind": "sweet" if n % 2 else "conflict", "text": f"留白 {n}%"
+        }, self.alice) for n in range(5)]
+        path = f"relationships/{self.left}/moments"
+        mid = entries[0]["id"]
+        before = self.garden()["tree"]
+        self.assertEqual(entries[0], self.call(f"{path}/{mid}", token=self.alice))
+        self.assertEqual(before, self.garden()["tree"])
+        self.call(f"{path}/{mid}", token=self.bob, status=404)
+        self.call(f"relationships/{other}/moments/{mid}", token=self.alice, status=404)
+        self.call(path, token=self.bob, status=404)
+        self.call(path + "?cursor=malformed", token=self.alice, status=422)
+        self.db.execute("UPDATE moments SET created_at='2026-12-25 16:00:00.001001'")
+        self.db.commit()
+        first = self.call(path + "?date=2026-12-26&limit=2", token=self.alice)
+        self.assertEqual([row["id"] for row in first["items"]], [e["id"] for e in entries[-2:][::-1]])
+        self.assertEqual(self.call(path + "?date=2026-12-25", token=self.alice)["items"], [])
+        cursor = first["next_cursor"]
+        self.call(f"relationships/{other}/moments?cursor={cursor}", token=self.alice, status=422)
+        second = self.call(path + "?cursor=" + cursor, token=self.alice)
+        self.assertEqual([row["id"] for row in second["items"]], [e["id"] for e in entries[-3::-1]])
+        self.assertIsNone(second["next_cursor"])
+        filtered = self.call(path + "?kind=sweet&q=1%25", token=self.alice)["items"]
+        self.assertEqual([row["id"] for row in filtered], [entries[1]["id"]])
+        self.call(f"moments/{mid}/delete", {}, self.alice)
+        deleted = self.call(f"{path}/{mid}", token=self.alice, status=404)
+        self.assertEqual(deleted["detail"], "这条点滴已不可用")
+        self.assertEqual(len(self.call(path, token=self.alice)["items"]), 4)
 
     def test_pairing_shared_water_and_unlink(self):
         a = f"link/{self.left}"

@@ -83,6 +83,7 @@ fun PlantScreen(
             moments.partition { it.optString("kind") == "conflict" && it.optString("repair").isBlank() }
         }
         var opened by remember { mutableStateOf<JSONObject?>(null) }
+        var original by rememberSaveable(api.userId, person.id) { mutableStateOf<Long?>(null) }
         var playing by rememberSaveable { mutableStateOf(false) }
         if (playing) GrowthStory(api, person, night, breeze) { playing = false }
         var details by rememberSaveable { mutableStateOf(false) }
@@ -133,8 +134,12 @@ fun PlantScreen(
                 note = note,
                 onDismiss = { opened = null },
                 onDiscuss = { draft -> opened = null; onDiscuss(draft) },
-                onReview = { opened = null; onMoments(note.getLong("id")) }
+                onReview = { opened = null; original = note.getLong("id") },
+                onRepair = { opened = null; onMoments(note.getLong("id")) }
             )
+        }
+        original?.let { mid ->
+            com.example.iloveyou.ui.moments.MomentDetail(api, person.id, mid) { original = null }
         }
     }
 }
@@ -421,7 +426,10 @@ private fun TrophyCase(growth: Growth, personId: Long, tree: JSONObject, night: 
 }
 
 @Composable
-private fun MemoryDialog(note: JSONObject, onDismiss: () -> Unit, onReview: () -> Unit, onDiscuss: (String) -> Unit) {
+private fun MemoryDialog(
+    note: JSONObject, onDismiss: () -> Unit, onReview: () -> Unit,
+    onRepair: () -> Unit, onDiscuss: (String) -> Unit
+) {
     val isKnot = note.optString("kind") == "conflict" && note.optString("repair").isBlank()
     val date = com.example.iloveyou.ui.moments.momentTime(note.optString("created_at")).take(10).replace(".", " · ")
     val preview = note.optString("text").ifBlank {
@@ -436,6 +444,7 @@ private fun MemoryDialog(note: JSONObject, onDismiss: () -> Unit, onReview: () -
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(date, fontSize = 12.sp, color = Quiet)
                 Text(preview, maxLines = 8, overflow = TextOverflow.Ellipsis, color = Ink)
+                if (isKnot) TextButton(onClick = onRepair) { Text("去写后续") }
                 if (isKnot && note.optString("text").isNotBlank()) {
                     TextButton(onClick = {
                         val quote = preview.take(1800)
@@ -448,7 +457,7 @@ private fun MemoryDialog(note: JSONObject, onDismiss: () -> Unit, onReview: () -
                 note.optString("repair").takeIf { it.isNotBlank() }?.let { Text("后来  ·  $it", color = Pine) }
             }
         },
-        confirmButton = { TextButton(onClick = onReview) { Text(if (isKnot) "去写后续" else "回看点滴") } },
+        confirmButton = { TextButton(onClick = onReview) { Text("回看原帖") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("收起") } }
     )
 }

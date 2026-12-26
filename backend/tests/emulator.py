@@ -9,7 +9,9 @@ from tempfile import TemporaryDirectory
 import time
 from urllib.request import urlopen
 
-PACKAGE = "com.example.iloveyou.meijian"
+ISOLATED = os.getenv("MEIJIAN_TEST_ISOLATED") == "1"
+PACKAGE = "com.example.iloveyou.meijian" + (".isolated" if ISOLATED else "")
+PORT = 18766 if ISOLATED else 8765
 ADB = ["adb", "-s", os.environ.get("ANDROID_SERIAL", "emulator-5554")]
 TESTS = ["registerAndRotate", "relaunchAndRetry", "drawerAndAccounts", "secondAccountOfflineExit",
          "changeAccountWithoutRestart", "portraitAndChatSurviveSwitch",
@@ -32,7 +34,7 @@ def run(path):
         with log.open("a") as output:
             process = subprocess.Popen(
                 [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1",
-                 "--port", "8765"], stdout=output,
+                 "--port", str(PORT)], stdout=output,
                 env=dict(os.environ, ILOVEYOU_DB=str(path), ILOVEYOU_ENV="development",
                          DEEPSEEK_API_KEY="", MEIJIAN_LOCAL_AI="0"),
             )
@@ -40,7 +42,7 @@ def run(path):
             if process.poll() is not None:
                 raise RuntimeError("Service failed to start")
             try:
-                with urlopen("http://127.0.0.1:8765/health", timeout=1):
+                with urlopen(f"http://127.0.0.1:{PORT}/health", timeout=1):
                     return
             except OSError:
                 time.sleep(.1)
@@ -50,8 +52,9 @@ def run(path):
         start()
         for test in (sys.argv[1:] or TESTS):
             subprocess.run(ADB + ["shell", "am", "force-stop", PACKAGE], check=True)
+            case = test if "#" in test else f"AccountFlowTest#{test}"
             cmd = ADB + ["shell", "am", "instrument", "-w", "-r", "-e", "live", "true",
-                         "-e", "class", f"com.example.iloveyou.AccountFlowTest#{test}",
+                         "-e", "capture", "true", "-e", "class", f"com.example.iloveyou.{case}",
                          f"{PACKAGE}.test/androidx.test.runner.AndroidJUnitRunner"]
             success = False
             print(test, flush=True)
@@ -60,7 +63,11 @@ def run(path):
                     if line.startswith("INSTRUMENTATION_STATUS: step="):
                         step = line.strip().split("=", 1)[1]
                         print(step, flush=True)
-                        if step in ("welcome", "drawer", "plant", "secondAccount"):
+                        if step in ("welcome", "drawer", "plant", "secondAccount", "quiz-candidate", "duo",
+                                    "outfit-preview", "ideal-duo", "tag-story", "practice", "practice-done",
+                                    "photo-looks", "me", "empty-pair", "interest", "duo-mixed"):
+                            if "#" in test:
+                                time.sleep(.32)  # Wait for the Android window transition.
                             folder = Path("../android/app/build/reports/account")
                             folder.mkdir(parents=True, exist_ok=True)
                             with (folder / (step + ".png")).open("wb") as image:
@@ -99,7 +106,7 @@ def run(path):
 if __name__ == "__main__":
     with socket.socket() as sock:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.bind(("127.0.0.1", 8765))
+        sock.bind(("127.0.0.1", PORT))
     if int(subprocess.check_output(ADB + ["shell", "getprop", "ro.build.version.sdk"])) >= 37:
         subprocess.run(ADB + ["shell", "pm", "grant", PACKAGE,
                               "android.permission.ACCESS_LOCAL_NETWORK"], check=True)

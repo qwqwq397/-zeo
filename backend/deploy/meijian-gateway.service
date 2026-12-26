@@ -1,0 +1,32 @@
+[Unit]
+Description=Meijian Android beta TLS gateway
+After=network.target meijian-beta.service
+Wants=meijian-beta.service
+
+[Service]
+DynamicUser=yes
+RuntimeDirectory=meijian-gateway
+RuntimeDirectoryMode=0700
+LoadCredential=api.key:/etc/meijian-media/beta-tls/api.key
+LoadCredential=api.pem:/etc/meijian-media/beta-tls/api.pem
+ExecStart=/opt/meijian-gateway/nginx -p /run/meijian-gateway/ -e stderr -c /opt/meijian-gateway/nginx.conf
+Restart=on-failure
+RestartSec=5
+UMask=0077
+KillSignal=SIGQUIT
+ProtectSystem=strict
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_UNIX
+MemoryMax=256M
+TasksMax=8
+LimitNOFILE=2048
+
+[Install]
+WantedBy=multi-user.target

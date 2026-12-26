@@ -2,6 +2,8 @@ package com.example.iloveyou.ui.moments
 
 import android.graphics.Bitmap
 import android.graphics.Paint
+import android.media.MediaPlayer
+import android.os.Build
 import android.widget.VideoView
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -203,6 +205,7 @@ internal fun Viewer(media: MediaFile, onClose: () -> Unit) {
 @Composable
 private fun ColumnScope.Player(file: File) {
     var video by remember { mutableStateOf<VideoView?>(null) }
+    var decoder by remember { mutableStateOf<MediaPlayer?>(null) }
     var ratio by remember { mutableFloatStateOf(1f) }
     var position by rememberSaveable { mutableIntStateOf(0) }
     var duration by remember { mutableIntStateOf(1) }
@@ -210,10 +213,18 @@ private fun ColumnScope.Player(file: File) {
     var playing by rememberSaveable { mutableStateOf(true) }
     var failed by remember { mutableStateOf(false) }
     var seeking by remember { mutableStateOf(false) }
+    fun seek(ms: Int) {
+        val target = ms.coerceIn(0, duration - 1)
+        val active = decoder
+        if (Build.VERSION.SDK_INT >= 26 && active != null) {
+            active.seekTo(target.toLong(), MediaPlayer.SEEK_CLOSEST)
+        } else video?.seekTo(target)
+    }
     val owner = LocalLifecycleOwner.current
     DisposableEffect(owner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE) {
+                if (ready && !seeking) video?.currentPosition?.takeIf { it >= 0 }?.let { position = it }
                 playing = false
                 video?.pause()
             }
@@ -221,6 +232,7 @@ private fun ColumnScope.Player(file: File) {
         owner.lifecycle.addObserver(observer)
         onDispose {
             owner.lifecycle.removeObserver(observer)
+            decoder = null
             video?.stopPlayback()
         }
     }
@@ -244,11 +256,12 @@ private fun ColumnScope.Player(file: File) {
                     VideoView(context).apply {
                         video = this
                         setOnPreparedListener { player ->
+                            decoder = player
                             if (player.videoHeight > 0 && player.videoWidth > 0) {
                                 ratio = player.videoWidth.toFloat() / player.videoHeight
                             }
                             duration = player.duration.coerceAtLeast(1)
-                            if (position > 0) seekTo(position)
+                            if (position > 0) seek(position)
                             ready = true
                             if (playing) start()
                         }
@@ -258,6 +271,7 @@ private fun ColumnScope.Player(file: File) {
                             seekTo(0)
                         }
                         setOnErrorListener { _, _, _ ->
+                            decoder = null
                             failed = true
                             playing = false
                             ready = false
@@ -286,7 +300,7 @@ private fun ColumnScope.Player(file: File) {
             value = position.toFloat().coerceIn(0f, duration.toFloat()),
             valueRange = 0f..duration.toFloat(),
             onValueChange = { seeking = true; position = it.toInt() },
-            onValueChangeFinished = { video?.seekTo(position); seeking = false }
+            onValueChangeFinished = { seek(position); seeking = false }
         )
         Text(clipTime(position.toLong()) + " / " + clipTime(duration.toLong()),
             color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)

@@ -10,8 +10,8 @@ import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -27,7 +27,8 @@ import java.io.IOException
 @Composable
 fun AccountDrawer(model: SessionViewModel, close: () -> Unit, onInfo: (Int) -> Unit, link: () -> Unit) {
     val account = model.account ?: return
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    var leaving by rememberSaveable { mutableStateOf(false) }
     var adding by remember { mutableStateOf(false) }
     ModalDrawerSheet(Modifier.widthIn(max = 325.dp), drawerContainerColor = Paper) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
@@ -68,17 +69,33 @@ fun AccountDrawer(model: SessionViewModel, close: () -> Unit, onInfo: (Int) -> U
                 listOf(R.string.settings to Icons.Outlined.Settings, R.string.help to Icons.AutoMirrored.Outlined.HelpOutline,
                     R.string.tutorial to Icons.AutoMirrored.Outlined.MenuBook).forEach { (label, icon) ->
                     NavigationDrawerItem(label = { Text(stringResource(label)) }, selected = false,
+                        badge = if (label == R.string.tutorial) {
+                            { Text("新手指南", color = Pine, fontSize = 12.sp) }
+                        } else null,
                         icon = { Icon(icon, null, tint = Quiet) }, onClick = { onInfo(label) })
                 }
             }
         }
-        TextButton(onClick = model::logout, modifier = Modifier.padding(16.dp)) {
+        TextButton(onClick = { leaving = true }, modifier = Modifier.padding(16.dp)) {
             Icon(Icons.AutoMirrored.Outlined.Logout, null)
             Spacer(Modifier.width(10.dp))
             Text("退出登录")
         }
     }
     if (adding) AddPerson(model, { adding = false }, close)
+    if (leaving) AlertDialog(
+        onDismissRequest = { leaving = false },
+        title = { Text(if (model.isDemo) "离开示例花园？" else "退出当前账号？") },
+        text = {
+            Text(when {
+                model.isDemo -> "再次参观时会打开新的花园，这里的记录将无法找回。"
+                model.chatDraft.isNotBlank() -> "还有一条没发给梅团的草稿。退出后草稿会丢失，已保存的记录仍在账号里。"
+                else -> "已保存的记录会保留。下次需要重新输入用户名和密码。"
+            })
+        },
+        dismissButton = { TextButton({ leaving = false }) { Text("取消") } },
+        confirmButton = { Button({ leaving = false; model.logout() }) { Text("确认退出") } }
+    )
 }
 
 @Composable
@@ -126,34 +143,4 @@ fun AddPerson(model: SessionViewModel, close: () -> Unit, done: () -> Unit) {
             Text("种下梅树")
         }
     }
-}
-
-@Composable
-fun InfoDialog(label: Int, model: SessionViewModel, onClose: () -> Unit) {
-    val body = when (label) {
-        R.string.settings -> stringResource(R.string.settings_body,
-            model.displayName, model.selected?.name ?: "暂无")
-        R.string.help -> stringResource(R.string.help_body)
-        else -> "在左上角切换或添加一个你。\n\n写下日常，留下照片或短片。对一场矛盾有了新的理解，可以在原记录下写下后续。\n\n打开植物页，碰碰梅枝和花，看看哪些记录让它长大。点梅团可以和它聊聊。"
-    }
-    AlertDialog(onDismissRequest = onClose, title = { Text(stringResource(label)) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(body)
-                if (label == R.string.settings) {
-                    if (model.isDemo) Text("这是独立示例。退出后无法再次登录这个花园。", color = Rose)
-                    HorizontalDivider()
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("月下赏梅", Modifier.weight(1f))
-                        Switch(model.night, { model.night = it })
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("梅园微风与落花", Modifier.weight(1f))
-                        Switch(model.breeze, { model.breeze = it })
-                    }
-                    Text("本次登录期间生效。关闭微风后仍可触碰树枝。", color = Quiet, fontSize = 12.sp)
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = onClose) { Text("关闭") } })
 }

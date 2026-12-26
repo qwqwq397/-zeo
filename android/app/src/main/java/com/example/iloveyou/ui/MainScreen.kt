@@ -12,11 +12,17 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.example.iloveyou.R
 import com.example.iloveyou.data.repository.*
 import com.example.iloveyou.ui.agent.*
 import com.example.iloveyou.ui.components.*
+import com.example.iloveyou.ui.login.WelcomeGuide
 import com.example.iloveyou.ui.me.ProfilePage
 import com.example.iloveyou.ui.moments.MomentsScreen
 import com.example.iloveyou.ui.plant.PlantScreen
@@ -32,7 +38,8 @@ fun MainScreen(model: SessionViewModel) {
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
-    var info by remember { mutableStateOf<Int?>(null) }
+    var info by rememberSaveable { mutableStateOf<Int?>(null) }
+    var guide by rememberSaveable { mutableStateOf(false) }
     var choose by remember { mutableStateOf(false) }
     var adding by remember { mutableStateOf(false) }
     var linking by rememberSaveable { mutableStateOf(false) }
@@ -58,7 +65,11 @@ fun MainScreen(model: SessionViewModel) {
         }
     }
     ModalNavigationDrawer(drawerState = drawer,
-        drawerContent = { AccountDrawer(model, close, { info = it }, ::connect) }) {
+        drawerContent = {
+            AccountDrawer(model, close, {
+                if (it == R.string.tutorial) guide = true else info = it
+            }, ::connect)
+        }) {
         Scaffold(containerColor = Paper, snackbarHost = { SnackbarHost(snackbar) },
             topBar = {
                 TopLine(model, open = { scope.launch { drawer.open() } }, choose = { choose = true })
@@ -80,9 +91,9 @@ fun MainScreen(model: SessionViewModel) {
                         Text(failure)
                         TextButton({ model.loadRelationships() }) { Text("重新加载") }
                     }
-                    person == null && !model.loading -> Button({ adding = true }, Modifier.align(Alignment.Center)) {
-                        Text("添加一个你")
-                    }
+                    person == null && !model.loading && model.tab == MainTab.You && model.myProfile != null ->
+                        ProfilePage(model, "", -1L, false, org.json.JSONObject()) { adding = true }
+                    person == null && !model.loading && model.myProfile != null -> FirstTree { adding = true }
                     person == null || data == null -> CircularProgressIndicator(Modifier.align(Alignment.Center))
                     else -> key(person.id) {
                         val notes = data.rows("moments")
@@ -128,7 +139,14 @@ fun MainScreen(model: SessionViewModel) {
                 model.tab = MainTab.Agent
             }) { Text("替换") } })
     }
-    info?.let { InfoDialog(it, model) { info = null } }
+    info?.let { InfoDialog(it, model, showGuide = { guide = true }) { info = null } }
+    if (guide) Dialog(
+        onDismissRequest = { guide = false },
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+    ) {
+        PaperBars()
+        WelcomeGuide(replay = true, reduceMotion = model.reduceMotion) { guide = false }
+    }
     if (choose) GardenSheet("切换「你」", { choose = false }) {
         RelationshipOptions(model, { choose = false }, { choose = false; adding = true })
     }
@@ -140,11 +158,27 @@ fun MainScreen(model: SessionViewModel) {
 }
 
 @Composable
+private fun FirstTree(add: () -> Unit) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically)
+    ) {
+        Image(painterResource(R.drawable.buddy), null, Modifier.size(108.dp))
+        Text("为谁种下第一株梅？", fontFamily = BrushFont, fontSize = 28.sp,
+            lineHeight = 36.sp, textAlign = TextAlign.Center)
+        Text("可以是一个在意的人，也可以是理想中的自己。取个名字就能开始，对方不会收到通知。",
+            Modifier.widthIn(max = 310.dp), color = Quiet, textAlign = TextAlign.Center)
+        Button(add, Modifier.heightIn(min = 48.dp)) { Text("添加一个你") }
+    }
+}
+
+@Composable
 private fun TopLine(model: SessionViewModel, open: () -> Unit, choose: () -> Unit) {
     val tab = model.tab
     val title = when (tab) {
         MainTab.Me -> "我的画像"
-        MainTab.You -> "我眼中的你"
+        MainTab.You -> "梅下同框"
         MainTab.Agent -> "梅团"
         MainTab.Moments -> "日常点滴"
         MainTab.Plant -> "梅园"
@@ -152,6 +186,11 @@ private fun TopLine(model: SessionViewModel, open: () -> Unit, choose: () -> Uni
     Row(Modifier.fillMaxWidth().statusBarsPadding().height(54.dp).padding(start = 4.dp, end = 16.dp),
         verticalAlignment = Alignment.CenterVertically) {
         IconButton(open) { Icon(Icons.Outlined.Menu, "打开菜单", tint = Ink) }
+        if (tab == MainTab.You) {
+            Text("梅", Modifier.background(Rose, androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
+                .padding(horizontal = 5.dp, vertical = 2.dp), fontFamily = BrushFont, color = Milk, fontSize = 17.sp)
+            Spacer(Modifier.width(7.dp))
+        }
         Text(title, fontFamily = BrushFont, fontSize = 26.sp, color = Ink)
         Spacer(Modifier.weight(1f))
         Row(Modifier.widthIn(max = 154.dp).clip(CircleShape).background(Blush).clickable { choose() }

@@ -1,6 +1,9 @@
 <resources>
     <string name="app_name">我爱你 · 梅间</string>
     <string name="required">请填写完整信息</string>
+    <string name="username_length">用户名需为 1～32 个字符，首尾空格不计入长度</string>
+    <string name="password_length">密码需为 8～128 个字符，不能全为空白</string>
+    <string name="too_many_requests">操作太频繁，请稍后再试</string>
     <string name="mismatch">两次输入的密码不一致</string>
     <string name="duplicate">用户名已被使用</string>
     <string name="incorrect">用户名或密码错误</string>
@@ -13,8 +16,6 @@
     <string name="settings">设置</string>
     <string name="help">帮助文档</string>
     <string name="tutorial">教程</string>
-    <string name="settings_body">当前账号　%1$s\n当前对象　%2$s</string>
-    <string name="help_body">我的画像和梅团对话跟随账号。切换「你」时，对方画像、点滴和梅树会一起切换。\n\n每篇点滴可以附一张照片或一段短片，最多 48 MB。打开小影，按点选顺序挑选最多五条，再生成无声短片。\n\n对方只能看到共养留言和一起浇的水。解除共养会删除双方留言。\n\n连接失败时，请在 Mac 上重新打开「启动梅间」，并允许模拟器的附近设备权限。</string>
     <string name="logout">退出登录</string>
     <string name="offline_logout">已在本机退出，未能确认服务端会话是否已撤销。</string>
     <string name="me">我</string>

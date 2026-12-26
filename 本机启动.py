@@ -20,9 +20,8 @@ SDK = Path(os.getenv("ANDROID_HOME") or Path.home() / "Library/Android/sdk")
 AVD = "Medium_Phone_API_37.0"
 APK = ROOT / "交付" / "我爱你-梅间.apk"
 PACKAGE = "com.example.iloveyou.meijian"
-ACTIVITY = PACKAGE + "/com.example.iloveyou.MainActivity"
 LOCAL = build_opener(ProxyHandler({}))
-PORTS = {"ai": 8766, "api": 8765}
+PORTS = {"ai": 8766, "api": 8765, "pai": 18765}
 
 
 def signature(pid):
@@ -84,8 +83,8 @@ def service(name, command, **env):
     raise RuntimeError(f"{name} 启动失败。请查看 {VAR / (name+'.log')}")
 
 
-def stop():
-    for name in ("api", "ai"):
+def stop(pai=False):
+    for name in (("pai",) if pai else ("api", "ai")):
         pid = running(name)
         if not pid:
             continue
@@ -96,7 +95,21 @@ def stop():
             time.sleep(.1)
         else:
             raise RuntimeError(f"{name} 还在处理请求，请稍后再试")
-    print("梅间的本机服务已停止。模拟器和花园数据已保留。")
+    print("已关闭本机的联调隧道，服务器与原版不受影响。" if pai else
+          "梅间的本机服务已停止。模拟器和花园数据已保留。")
+
+
+def tunnel():
+    # Never offer this port to the LAN, forward the SSH agent or contact a different API.
+    if not running("pai"):
+        command = ["ssh", "-NT", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+                   "-o", "ForwardAgent=no", "-o", "StrictHostKeyChecking=yes",
+                   "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30",
+                   "-o", "ServerAliveCountMax=3", "-L", "127.0.0.1:18765:127.0.0.1:18765", "pai"]
+        service("pai", command)
+    if not running("pai") or not ready("pai"):
+        raise RuntimeError("请检查 pai 的 SSH 连接和 meijian-development 服务。")
+    print("已连接 Ubuntu 联调环境，应用中的新内容会保存到服务器。")
 
 
 def start():
@@ -109,6 +122,10 @@ def start():
             active = True
         except (OSError, RuntimeError) as error:
             print("本机模型暂不可用，将使用内置文字辅助。", error)
+    media = VAR / "plum"
+    if (media / "venv/bin/python").is_file():
+        os.environ.setdefault("PLUM_PYTHON", str(media / "venv/bin/python"))
+        os.environ.setdefault("PLUM_MODEL_DIR", str(media / "models"))
     service("api", [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1",
                     "--port", "8765", "--no-access-log"],
             MEIJIAN_LOCAL_AI="1" if active else "0", ILOVEYOU_ENV="development",
@@ -128,7 +145,8 @@ def find_avd():
                 return device
 
 
-def install():
+def install(apk, pai):
+    package = PACKAGE + (".pai" if pai else "")
     device = find_avd()
     if not device:
         print("正在启动 Android 模拟器…")
@@ -141,25 +159,30 @@ def install():
     else:
         raise RuntimeError(f"请用 Android Studio 打开 {AVD} 后重试")
     target = ("-s", device)
-    with APK.open("rb") as stream:
+    with apk.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    installed = VAR / f"{device}.sha256"
+    installed = VAR / f"{device}{'.pai' if pai else ''}.sha256"
     if (not installed.exists() or installed.read_text() != digest or
-            not adb(*target, "shell", "pm", "path", PACKAGE)):
+            not adb(*target, "shell", "pm", "path", package)):
         print("正在安装梅间调试版…")
-        adb(*target, "install", "-r", APK)
+        adb(*target, "install", "-r", apk)
         installed.write_text(digest)
     if int(adb(*target, "shell", "getprop", "ro.build.version.sdk")) >= 37:
-        adb(*target, "shell", "pm", "grant", PACKAGE, "android.permission.ACCESS_LOCAL_NETWORK")
-    adb(*target, "shell", "am", "start", "-n", ACTIVITY)
-    print("已打开「我爱你 · 梅间」。点「登录」→「参观示例花园」，或注册自己的账号。")
+        adb(*target, "shell", "pm", "grant", package, "android.permission.ACCESS_LOCAL_NETWORK")
+    launch = adb(*target, "shell", "am", "start", "-W", "-n",
+                 package + "/com.example.iloveyou.MainActivity")
+    if "Error:" in launch or "Status: timeout" in launch:
+        raise RuntimeError("应用启动超时。请在模拟器中打开对应的梅间版本。")
+    print("已打开「梅间 · 联调」。" if pai else "已打开「我爱你 · 梅间」。",
+          "点「登录」→「参观示例花园」，或注册自己的账号。")
 
 
-def build():
+def build(apk, pai):
+    variant = "pai" if pai else "debug"
     env = dict(os.environ, JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home")
-    sp.run(["./gradlew", "--offline", ":app:assembleDebug"], check=True, cwd=ROOT/"android", env=env)
-    APK.parent.mkdir(exist_ok=True)
-    shutil.copyfile(ROOT / "android/app/build/outputs/apk/debug/app-debug.apk", APK)
+    sp.run(["./gradlew", "--offline", f":app:assemble{variant.title()}"], check=True, cwd=ROOT/"android", env=env)
+    apk.parent.mkdir(exist_ok=True)
+    shutil.copyfile(ROOT / f"android/app/build/outputs/apk/{variant}/app-{variant}.apk", apk)
 
 
 def main():
@@ -167,18 +190,23 @@ def main():
     parser.add_argument("--stop", action="store_true")
     parser.add_argument("--build", action="store_true")
     parser.add_argument("--services", action="store_true")
+    parser.add_argument("--pai", action="store_true")
     args = parser.parse_args()
+    apk = APK.with_name("梅间-服务器联调.apk") if args.pai else APK
     os.umask(0o077)
     VAR.mkdir(exist_ok=True)
     with (VAR / "launcher.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if args.stop:
-            return stop()
-        if args.build or (not APK.exists() and not args.services):
-            build()
-        start()
+            return stop(args.pai)
+        if args.build or (not apk.exists() and not args.services):
+            build(apk, args.pai)
+        if args.pai:
+            tunnel()
+        else:
+            start()
         if not args.services:
-            install()
+            install(apk, args.pai)
 
 
 if __name__ == "__main__":

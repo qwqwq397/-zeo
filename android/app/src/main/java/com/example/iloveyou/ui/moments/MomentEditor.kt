@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.iloveyou.data.repository.GardenApi
+import com.example.iloveyou.data.repository.GardenHttpError
 import com.example.iloveyou.data.repository.Relationship
 import com.example.iloveyou.ui.theme.Ink
 import com.example.iloveyou.ui.theme.Paper
@@ -52,7 +53,10 @@ import com.example.iloveyou.ui.theme.Quiet as Mist
 import com.example.iloveyou.ui.theme.Rule as Line
 import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -61,7 +65,7 @@ import kotlin.math.roundToInt
 
 // Save the draft's file path, never the bitmap, in the Android instance state.
 // The client ID and successful upload ID must survive a retry after a rotation.
-private class Draft(initial: Mood) {
+internal class MomentDraft(initial: Mood, val owner: String) {
     var mood by mutableStateOf(initial)
     var text by mutableStateOf("")
     var need by mutableStateOf("")
@@ -71,7 +75,13 @@ private class Draft(initial: Mood) {
     var depth by mutableStateOf(false)
     var cover by mutableLongStateOf(0L)
     var clientId = UUID.randomUUID().toString()
+    val folder get() = "$owner-$clientId"
+    var uploadKey = UUID.randomUUID().toString()
     var uploaded: Long? = null
+    fun invalidateUpload() {
+        uploadKey = UUID.randomUUID().toString()
+        uploaded = null
+    }
     val body: String get() {
         val note = text.trim()
         if (mood != Mood.Conflict || need.isBlank()) return note
@@ -87,14 +97,14 @@ private class Draft(initial: Mood) {
         media?.file?.delete()
         media = newFile
         photo = PhotoEdit()
-        uploaded = null
+        invalidateUpload()
         anchored = false
         depth = false
         cover = 0L
     }
 
     fun edit(value: PhotoEdit) {
-        if (photo != value) uploaded = null
+        if (photo != value) invalidateUpload()
         photo = value
     }
 
@@ -103,9 +113,10 @@ private class Draft(initial: Mood) {
         .put("client_id", clientId).put("media_id", uploaded)
 
     companion object {
-        val saver = Saver<Draft, String>(
+        fun saver(owner: String) = Saver<MomentDraft, String>(
             save = { d ->
                 JSONObject().apply {
+                    put("owner", owner)
                     put("text", d.text)
                     put("need", d.need)
                     put("mood", d.mood.name)
@@ -113,6 +124,7 @@ private class Draft(initial: Mood) {
                     put("media", d.media?.file?.path)
                     put("mime", d.media?.type)
                     put("uploaded", d.uploaded)
+                    put("uploadKey", d.uploadKey)
                     put("tone", d.photo.tone.name)
                     put("sticker", d.photo.sticker.name)
                     put("x", d.photo.face.x.toDouble())
@@ -125,12 +137,13 @@ private class Draft(initial: Mood) {
             },
             restore = { raw ->
                 val json = JSONObject(raw)
-                Draft(Mood.valueOf(json.getString("mood"))).apply {
+                if (json.optString("owner") != owner) null else MomentDraft(Mood.valueOf(json.getString("mood")), owner).apply {
                     text = json.getString("text")
                     need = json.getString("need")
                     clientId = json.getString("id")
                     if (json.has("media")) media = Import(File(json.getString("media")), json.getString("mime"))
                     uploaded = json.optLong("uploaded").takeIf { it > 0 }
+                    uploadKey = json.getString("uploadKey")
                     photo = PhotoEdit(Tone.valueOf(json.getString("tone")), Sticker.valueOf(json.getString("sticker")),
                         Face(json.getDouble("x").toFloat(), json.getDouble("y").toFloat(), json.getDouble("size").toFloat()))
                     anchored = json.getBoolean("anchored")
@@ -145,16 +158,23 @@ private class Draft(initial: Mood) {
 @Composable
 internal fun MomentEditor(
     api: GardenApi, person: Relationship, opening: String, filter: String,
-    onClose: () -> Unit, onSuccess: (Mood) -> Unit
+    onClose: () -> Unit, seedText: String = "", onPublished: (Long) -> Unit = {},
+    onSuccess: (Mood) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val draft = rememberSaveable(person.id, saver = Draft.saver) {
-        Draft(Mood.entries.firstOrNull { it.key == filter } ?: Mood.Daily)
+    val owner = "${api.userId}-${person.id}"
+    val draft = rememberSaveable(owner, saver = MomentDraft.saver(owner)) {
+        MomentDraft(Mood.entries.firstOrNull { it.key == filter } ?: Mood.Daily, owner).apply {
+            text = seedText
+        }
     }
     var sourceUri by rememberSaveable { mutableStateOf<String?>(null) }
     var triggered by rememberSaveable { mutableStateOf(false) }
     var sending by remember { mutableStateOf(false) }
+    var uploading by remember { mutableStateOf(false) }
+    var sent by remember { mutableIntStateOf(-1) }
+    var sendJob by remember { mutableStateOf<Job?>(null) }
     var polishing by remember { mutableStateOf(false) }
     var suggestion by rememberSaveable { mutableStateOf<String?>(null) }
     var author by rememberSaveable { mutableStateOf("") }
@@ -188,7 +208,7 @@ internal fun MomentEditor(
             val dir = File(context.cacheDir, "capture").apply { mkdirs() }
             dir.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 86400000 }
                 ?.forEach { it.delete() }
-            val file = File.createTempFile("shot", if (video) ".mp4" else ".jpg", dir)
+            val file = File.createTempFile("shot-${draft.folder}-", if (video) ".mp4" else ".jpg", dir)
             capturePath = file.absolutePath
             val output = singleFile(file)
             val action = if (video) MediaStore.ACTION_VIDEO_CAPTURE else MediaStore.ACTION_IMAGE_CAPTURE
@@ -223,7 +243,7 @@ internal fun MomentEditor(
     LaunchedEffect(sourceUri) {
         val source = sourceUri ?: return@LaunchedEffect
         try {
-            draft.setFile(pickFile(context, Uri.parse(source)))
+            draft.setFile(pickFile(context, Uri.parse(source), draft.folder))
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             error = e.messageForUser("导入失败，请选择其他文件")
@@ -239,19 +259,38 @@ internal fun MomentEditor(
     fun publish() {
         if (busy) return
         sending = true
+        sent = -1
         error = null
-        scope.launch {
+        sendJob = scope.launch {
             try {
                 val media = draft.media
                 if (media != null && draft.uploaded == null) {
-                    draft.uploaded = uploadMedia(api, media, draft.photo)
+                    uploading = true
+                    val key = draft.uploadKey
+                    val result = uploadMedia(api, media, draft.photo, person.id, key) { sent = it }
+                    ensureActive()
+                    if (key != draft.uploadKey) {
+                        error = "照片已调整，请确认后重新发布"
+                        return@launch
+                    }
+                    draft.uploaded = result
+                    uploading = false
                 }
-                api.post("moments/${person.id}", draft.asJson())
+                ensureActive()
+                val posted = api.post("moments/${person.id}", draft.asJson())
                 media?.file?.delete()
+                onPublished(posted.getLong("id"))
                 onSuccess(draft.mood)
+            } catch (e: CancellationException) {
+                error = "已取消上传，草稿已保留"
+                throw e
             } catch (e: Exception) {
-                error = e.messageForUser("保存失败，请检查连接后重试")
-            } finally { sending = false }
+                if (e is GardenHttpError && e.status in setOf(404, 410)) draft.invalidateUpload()
+                error = e.messageForUser("保存失败，请检查连接后重试") + " · 可再次点击发布"
+            } finally {
+                uploading = false
+                sending = false
+            }
         }
     }
     fun polish() {
@@ -292,7 +331,21 @@ internal fun MomentEditor(
                     colors = ButtonDefaults.buttonColors(containerColor = Plum)
                 ) { Text(if (sending) "发布中…" else "发布") }
             }
-            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Plum)
+            if (uploading) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(when (sent) {
+                        -1 -> "正在准备影像"
+                        100 -> "正在校验影像"
+                        else -> "正在上传 $sent%"
+                    }, Modifier.weight(1f), color = Pine, fontSize = 14.sp)
+                    TextButton(onClick = { sendJob?.cancel() }, modifier = Modifier.testTag("cancelUpload")) {
+                        Text("取消上传", color = Plum)
+                    }
+                }
+                if (sent in 0..99) LinearProgressIndicator(progress = { sent / 100f },
+                    modifier = Modifier.fillMaxWidth(), color = Plum)
+                else LinearProgressIndicator(Modifier.fillMaxWidth(), color = Plum)
+            } else if (busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Plum)
             error?.let {
                 Text(it, modifier = Modifier.fillMaxWidth().background(RoseWash).padding(14.dp),
                     color = Plum, fontSize = 14.sp)
@@ -440,7 +493,8 @@ private fun WritingArea(
 
 
 @Composable
-private fun PhotoEditor(api: GardenApi, draft: Draft, file: File, enabled: Boolean) {
+private fun PhotoEditor(api: GardenApi, draft: MomentDraft, file: File, enabled: Boolean) {
+    val editable by rememberUpdatedState(enabled)
     var source by remember { mutableStateOf<Bitmap?>(null) }
     var filtered by remember { mutableStateOf<Bitmap?>(null) }
     var preview by remember { mutableStateOf<Bitmap?>(null) }
@@ -457,7 +511,9 @@ private fun PhotoEditor(api: GardenApi, draft: Draft, file: File, enabled: Boole
                     (image.height * scale).roundToInt().coerceAtLeast(1), true)
             }
             detected = withContext(Dispatchers.Default) { detectFace(image) }
-            if (!draft.anchored && detected != null && enabled) draft.edit(draft.photo.copy(face = detected!!))
+            if (!draft.anchored && detected != null && editable && draft.uploaded == null) {
+                draft.edit(draft.photo.copy(face = detected!!))
+            }
         } catch (e: Exception) {
             error = e.messageForUser("照片加载失败，请重新选择")
         }
@@ -572,7 +628,7 @@ private fun PhotoEditor(api: GardenApi, draft: Draft, file: File, enabled: Boole
 }
 
 @Composable
-private fun VideoEditor(draft: Draft, clip: Import, enabled: Boolean, play: () -> Unit) {
+private fun VideoEditor(draft: MomentDraft, clip: Import, enabled: Boolean, play: () -> Unit) {
     var duration by remember { mutableLongStateOf(0) }
     var preview by remember { mutableStateOf<Bitmap?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -630,6 +686,9 @@ private fun VideoEditor(draft: Draft, clip: Import, enabled: Boolean, play: () -
             valueRange = 0f..(duration - 1).toFloat(), enabled = enabled
         )
         Text("拖动或轻点时间轴选封面，轻点画面播放", fontSize = 13.sp, color = Mist)
+        Text("想试指尖开梅？让手腕和指尖入镜，在下巴下方捏合，再向两侧拉开。发布后可从短片下方选回忆。",
+            Modifier.fillMaxWidth().background(PaleGreen, RoundedCornerShape(12.dp)).padding(12.dp),
+            fontSize = 13.sp, lineHeight = 20.sp, color = Pine)
     }
 }
 

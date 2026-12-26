@@ -1,6 +1,7 @@
 package com.example.iloveyou
 
 import com.example.iloveyou.ui.moments.*
+import java.io.File
 import java.io.IOException
 import java.util.TimeZone
 import kotlinx.coroutines.CancellationException
@@ -24,6 +25,44 @@ class EditingTest {
     @Test fun friendlyFailures() {
         assertEquals("请重试", IOException("broken pipe").messageForUser("请重试"))
         assertEquals("照片太大", IOException("照片太大").messageForUser("请重试"))
+    }
+
+    @Test fun uploadIdentityChangesOnlyWhenTheImageChanges() {
+        val draft = MomentDraft(Mood.Sweet, "4-7")
+        draft.setFile(Import(File("missing.jpg"), "image/jpeg"))
+        val uploadKey = draft.uploadKey
+        val postId = draft.clientId
+        assertEquals("4-7-$postId", draft.folder)
+        draft.uploaded = 85L
+        draft.text = "回家的路上"
+        draft.edit(draft.photo.copy())
+        assertEquals(uploadKey, draft.uploadKey)
+        assertEquals(85L, draft.uploaded)
+        draft.edit(draft.photo.copy(tone = Tone.Plum))
+        assertNotEquals(uploadKey, draft.uploadKey)
+        assertNull(draft.uploaded)
+        assertEquals(postId, draft.clientId)
+    }
+
+    @Test fun videoCoverDoesNotUploadTheVideoTwice() {
+        val draft = MomentDraft(Mood.Daily, "4-8")
+        val clip = File.createTempFile("test-draft-", ".mp4")
+        try {
+            draft.setFile(Import(clip, "video/mp4"))
+            val key = draft.uploadKey
+            draft.uploaded = 6L
+            draft.cover = 2680L
+            assertEquals("cover=2680", draft.effect)
+            assertEquals(key, draft.uploadKey)
+            assertEquals(6L, draft.uploaded)
+            draft.setFile(null)
+            assertFalse(clip.exists())
+            assertEquals("", draft.effect)
+            assertNotEquals(key, draft.uploadKey)
+            assertNull(draft.uploaded)
+        } finally {
+            clip.delete()
+        }
     }
 
     @Test(expected = CancellationException::class)
