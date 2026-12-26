@@ -1,0 +1,9 @@
+*
+!.gitignore
+!SOURCES.md
+!SHA256SUMS
+!serve.command
+!LLAMA-LICENSE
+!QWEN-LICENSE
+!third-party-licenses/
+!third-party-licenses/*LICENSE*

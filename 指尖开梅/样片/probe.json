@@ -1,0 +1,16 @@
+{
+  "model": "fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1",
+  "mediapipe": "0.10.32",
+  "source_fps": 30,
+  "detection_hz": 15,
+  "render_fps": 60,
+  "samples": 90,
+  "detected": 90,
+  "misses": 0,
+  "median_px": 12.32,
+  "p95_px": 15.17,
+  "reference_canvas": [
+    960,
+    1200
+  ]
+}

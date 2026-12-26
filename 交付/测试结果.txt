@@ -1,0 +1,162 @@
+梅间 · 本机测试输出   2026-12-26
+
+后端回归
+
+test_ownership_and_empty_list (test_api.AccountsTest.test_ownership_and_empty_list) ... ok
+test_restart_and_revocation (test_api.AccountsTest.test_restart_and_revocation) ... ok
+test_validation_and_concurrent_registration (test_api.AccountsTest.test_validation_and_concurrent_registration) ... ok
+test_clear_during_pending_reply (test_companion.CompanionTest.test_clear_during_pending_reply) ... ok
+test_logout_during_pending_reply (test_companion.CompanionTest.test_logout_during_pending_reply) ... ok
+test_provider_and_fallback (test_companion.CompanionTest.test_provider_and_fallback) ... ok
+test_captions_off_keeps_private_text_out_of_the_script (test_film.FilmSnapshotTest.test_captions_off_keeps_private_text_out_of_the_script) ... ok
+test_export_rechecks_session_and_selection (test_film.FilmSnapshotTest.test_export_rechecks_session_and_selection) ... ok
+test_mp4_with_demo_photo_video_and_text (test_film.FilmTest.test_mp4_with_demo_photo_video_and_text) ... ok
+test_rejects_unavailable_moments_before_render (test_film.FilmTest.test_rejects_unavailable_moments_before_render) ... ok
+test_agent_uses_account_not_relationship (test_garden.GardenTest.test_agent_uses_account_not_relationship) ... ok
+test_demo_data (test_garden.GardenTest.test_demo_data) ... ok
+test_invite_lifecycle_and_logout (test_garden.GardenTest.test_invite_lifecycle_and_logout) ... ok
+test_media_access_and_video_range (test_garden.GardenTest.test_media_access_and_video_range) ... ok
+test_pairing_shared_water_and_unlink (test_garden.GardenTest.test_pairing_shared_water_and_unlink) ... ok
+test_profiles_and_relationships (test_garden.GardenTest.test_profiles_and_relationships) ... ok
+test_publish_repair_and_delete (test_garden.GardenTest.test_publish_repair_and_delete) ... ok
+test_restarted_server_only_reclaims_old_unattached_media (test_garden.GardenTest.test_restarted_server_only_reclaims_old_unattached_media) ... ok
+test_all_open_knots_remain_visible (test_growth.Growth.test_all_open_knots_remain_visible) ... ok
+test_no_single_day_farming (test_growth.Growth.test_no_single_day_farming) ... ok
+test_profiles_are_symmetric_and_bounded (test_growth.Growth.test_profiles_are_symmetric_and_bounded) ... ok
+test_reflection_and_kind_have_different_meanings (test_growth.Growth.test_reflection_and_kind_have_different_meanings) ... ok
+test_beijing_days_repair_and_delete (test_history.HistoryTest.test_beijing_days_repair_and_delete) ... ok
+test_blank_profile_and_private_gardens (test_history.HistoryTest.test_blank_profile_and_private_gardens) ... ok
+test_long_history_samples_first_last_and_counts_skipped_days (test_history.HistoryTest.test_long_history_samples_first_last_and_counts_skipped_days) ... ok
+test_shared_watering_and_read_only_history (test_history.HistoryTest.test_shared_watering_and_read_only_history) ... ok
+test_failure_never_falls_through_to_cloud (test_local_model.LocalModelTest.test_failure_never_falls_through_to_cloud) ... ok
+test_model_label_isolation_and_window (test_local_model.LocalModelTest.test_model_label_isolation_and_window) ... ok
+test_private_text (test_local_model.PhotoStyleTest.test_private_text) ... ok
+test_reject_unknown_effect (test_local_model.PhotoStyleTest.test_reject_unknown_effect) ... ok
+
+----------------------------------------------------------------------
+Ran 30 tests in 23.416s
+
+OK
+
+Android 模拟器
+
+PASS registerAndRotate
+PASS relaunchAndRetry
+PASS drawerAndAccounts
+PASS secondAccountOfflineExit
+PASS changeAccountWithoutRestart
+PASS portraitAndChatSurviveSwitch
+PASS writePolishResolveAndWater
+PASS coTendWithAnotherUser
+
+服务长测
+
+12-26 02:52:27  1/91  0.033s  154080 KiB
+12-26 02:55:27  2/91  0.041s  51392 KiB
+12-26 02:58:27  3/91  0.092s  51008 KiB
+12-26 03:01:27  4/91  0.101s  47536 KiB
+12-26 03:04:27  5/91  0.087s  47584 KiB
+12-26 03:07:27  6/91  0.088s  47552 KiB
+12-26 03:10:27  7/91  0.062s  47664 KiB
+12-26 03:13:27  8/91  0.079s  47808 KiB
+12-26 03:16:27  9/91  0.079s  47808 KiB
+12-26 03:19:27  10/91  0.060s  47728 KiB
+12-26 03:22:27  11/91  0.072s  47792 KiB
+12-26 03:25:27  12/91  0.081s  47568 KiB
+12-26 03:28:27  13/91  0.044s  47472 KiB
+12-26 03:31:27  14/91  0.092s  47408 KiB
+12-26 03:34:27  15/91  0.080s  47472 KiB
+12-26 03:37:27  16/91  0.062s  47632 KiB
+12-26 03:40:27  17/91  0.052s  47824 KiB
+12-26 03:43:27  18/91  0.055s  47872 KiB
+12-26 03:46:27  19/91  0.057s  47888 KiB
+12-26 03:49:27  20/91  0.054s  47968 KiB
+12-26 03:52:27  21/91  0.055s  47824 KiB
+12-26 03:55:27  22/91  0.058s  47808 KiB
+12-26 03:58:27  23/91  0.054s  47872 KiB
+12-26 04:01:27  24/91  0.054s  47904 KiB
+12-26 04:04:27  25/91  0.080s  47680 KiB
+12-26 04:07:27  26/91  0.066s  47664 KiB
+12-26 04:10:27  27/91  0.063s  47696 KiB
+12-26 04:13:27  28/91  0.060s  47664 KiB
+12-26 04:16:27  29/91  0.056s  47840 KiB
+12-26 04:19:27  30/91  0.053s  47888 KiB
+12-26 04:22:27  31/91  0.055s  47920 KiB
+12-26 04:25:27  32/91  0.054s  47984 KiB
+12-26 04:28:27  33/91  0.061s  47888 KiB
+12-26 04:31:27  34/91  0.063s  47952 KiB
+12-26 04:34:27  35/91  0.062s  47984 KiB
+12-26 04:37:27  36/91  0.068s  47728 KiB
+12-26 04:40:27  37/91  0.068s  47728 KiB
+12-26 04:43:27  38/91  0.061s  47760 KiB
+12-26 04:46:27  39/91  0.056s  47984 KiB
+12-26 04:49:27  40/91  0.060s  48080 KiB
+12-26 04:52:27  41/91  0.055s  48112 KiB
+12-26 04:55:27  42/91  0.056s  48192 KiB
+12-26 04:58:27  43/91  0.065s  48192 KiB
+12-26 05:01:27  44/91  0.062s  48208 KiB
+12-26 05:04:27  45/91  0.056s  48224 KiB
+12-26 05:07:27  46/91  0.080s  47872 KiB
+12-26 05:10:27  47/91  0.092s  47808 KiB
+12-26 05:13:27  48/91  0.066s  47920 KiB
+12-26 05:16:27  49/91  0.064s  48080 KiB
+12-26 05:19:27  50/91  0.063s  48112 KiB
+12-26 05:22:27  51/91  0.057s  48160 KiB
+12-26 05:25:27  52/91  0.057s  48176 KiB
+12-26 05:28:27  53/91  0.056s  48240 KiB
+12-26 05:31:27  54/91  0.054s  48272 KiB
+12-26 05:34:27  55/91  0.056s  48288 KiB
+12-26 05:37:27  56/91  0.068s  47872 KiB
+12-26 05:40:27  57/91  0.092s  47872 KiB
+12-26 05:43:27  58/91  0.062s  47984 KiB
+12-26 05:46:27  59/91  0.057s  48160 KiB
+12-26 05:49:27  60/91  0.065s  48208 KiB
+12-26 05:52:27  61/91  0.056s  48272 KiB
+12-26 05:55:27  62/91  0.063s  48288 KiB
+12-26 05:58:27  63/91  0.062s  48288 KiB
+12-26 06:01:27  64/91  0.057s  48256 KiB
+12-26 06:04:27  65/91  0.065s  48272 KiB
+12-26 06:07:27  66/91  0.072s  47888 KiB
+12-26 06:10:27  67/91  0.078s  47872 KiB
+12-26 06:13:27  68/91  0.061s  47952 KiB
+12-26 06:16:27  69/91  0.059s  48128 KiB
+12-26 06:19:27  70/91  0.063s  48192 KiB
+12-26 06:22:27  71/91  0.070s  48624 KiB
+12-26 06:25:27  72/91  0.065s  48640 KiB
+12-26 06:28:27  73/91  0.056s  48688 KiB
+12-26 06:31:27  74/91  0.066s  48752 KiB
+12-26 06:34:27  75/91  0.057s  48784 KiB
+12-26 06:37:27  76/91  0.071s  48160 KiB
+12-26 06:40:27  77/91  0.064s  48096 KiB
+12-26 06:43:27  78/91  0.070s  48112 KiB
+12-26 06:46:27  79/91  0.054s  48304 KiB
+12-26 06:49:27  80/91  0.056s  48368 KiB
+12-26 06:52:27  81/91  0.065s  48384 KiB
+12-26 06:55:27  82/91  0.055s  48432 KiB
+12-26 06:58:27  83/91  0.055s  48448 KiB
+12-26 07:01:27  84/91  0.055s  48464 KiB
+12-26 07:04:27  85/91  0.052s  48464 KiB
+12-26 07:07:27  86/91  0.067s  48192 KiB
+12-26 07:10:27  87/91  0.069s  48112 KiB
+12-26 07:13:27  88/91  0.069s  48144 KiB
+12-26 07:16:27  89/91  0.058s  48336 KiB
+12-26 07:19:27  90/91  0.059s  48400 KiB
+12-26 07:22:27  91/91  0.057s  48416 KiB
+PASS  91 cycles / 16200.1s
+.
+----------------------------------------------------------------------
+Ran 1 test in 16200.693s
+
+OK
+
+本机模型定时唤醒 · 复测
+
+04:07:03 1 OK 1.1 s Comic Cat
+04:37:03 2 OK 2.54 s Comic Cat
+05:07:03 3 OK 2.87 s Comic Cat
+05:37:03 4 OK 2.78 s Comic Cat
+06:07:04 5 OK 2.29 s Comic Cat
+06:37:02 6 OK 2.12 s Comic Cat
+07:07:03 7 OK 2.73 s Comic Cat
+07:37:05 8 OK 2.79 s Comic Cat
+07:37:05 DONE failures []

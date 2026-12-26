@@ -1,0 +1,6 @@
+# 固定本次演示的直接依赖。部署前另按 Python 版本与架构锁定传递依赖。
+numpy==1.26.4
+opencv-contrib-python==4.11.0.86
+mediapipe==0.10.32
+skia-python==144.1
+imageio-ffmpeg==0.6.0

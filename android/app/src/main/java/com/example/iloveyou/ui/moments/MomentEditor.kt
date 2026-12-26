@@ -1,0 +1,635 @@
+package com.example.iloveyou.ui.moments
+
+import android.app.Activity
+import android.content.ClipData
+import android.content.Intent
+import android.provider.MediaStore
+import androidx.core.content.FileProvider
+import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult
+import android.graphics.Bitmap
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.example.iloveyou.data.repository.GardenApi
+import com.example.iloveyou.data.repository.Relationship
+import com.example.iloveyou.ui.theme.Ink
+import com.example.iloveyou.ui.theme.Paper
+import com.example.iloveyou.ui.theme.Pine
+import com.example.iloveyou.ui.theme.Rose as Plum
+import com.example.iloveyou.ui.theme.Blush as RoseWash
+import com.example.iloveyou.ui.theme.Mint as PaleGreen
+import com.example.iloveyou.ui.theme.Quiet as Mist
+import com.example.iloveyou.ui.theme.Rule as Line
+import java.io.File
+import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import kotlin.math.roundToInt
+
+// Save the draft's file path, never the bitmap, in the Android instance state.
+// The client ID and successful upload ID must survive a retry after a rotation.
+private class Draft(initial: Mood) {
+    var mood by mutableStateOf(initial)
+    var text by mutableStateOf("")
+    var need by mutableStateOf("")
+    var media by mutableStateOf<Import?>(null)
+    var photo by mutableStateOf(PhotoEdit())
+    var anchored by mutableStateOf(false)
+    var depth by mutableStateOf(false)
+    var cover by mutableLongStateOf(0L)
+    var clientId = UUID.randomUUID().toString()
+    var uploaded: Long? = null
+    val body: String get() {
+        val note = text.trim()
+        if (mood != Mood.Conflict || need.isBlank()) return note
+        return listOf(note, "我希望" + need.trim()).filter { it.isNotBlank() }.joinToString("\n\n")
+    }
+    val effect: String get() = when {
+        media == null -> ""
+        media?.isVideo == true -> "cover=$cover"
+        else -> photo.tone.name.lowercase() + if (depth) ".3d" else ""
+    }
+
+    fun setFile(newFile: Import?) {
+        media?.file?.delete()
+        media = newFile
+        photo = PhotoEdit()
+        uploaded = null
+        anchored = false
+        depth = false
+        cover = 0L
+    }
+
+    fun edit(value: PhotoEdit) {
+        if (photo != value) uploaded = null
+        photo = value
+    }
+
+    fun asJson() = JSONObject()
+        .put("kind", mood.key).put("text", body).put("effect", effect)
+        .put("client_id", clientId).put("media_id", uploaded)
+
+    companion object {
+        val saver = Saver<Draft, String>(
+            save = { d ->
+                JSONObject().apply {
+                    put("text", d.text)
+                    put("need", d.need)
+                    put("mood", d.mood.name)
+                    put("id", d.clientId)
+                    put("media", d.media?.file?.path)
+                    put("mime", d.media?.type)
+                    put("uploaded", d.uploaded)
+                    put("tone", d.photo.tone.name)
+                    put("sticker", d.photo.sticker.name)
+                    put("x", d.photo.face.x.toDouble())
+                    put("y", d.photo.face.y.toDouble())
+                    put("size", d.photo.face.size.toDouble())
+                    put("anchored", d.anchored)
+                    put("depth", d.depth)
+                    put("cover", d.cover)
+                }.toString()
+            },
+            restore = { raw ->
+                val json = JSONObject(raw)
+                Draft(Mood.valueOf(json.getString("mood"))).apply {
+                    text = json.getString("text")
+                    need = json.getString("need")
+                    clientId = json.getString("id")
+                    if (json.has("media")) media = Import(File(json.getString("media")), json.getString("mime"))
+                    uploaded = json.optLong("uploaded").takeIf { it > 0 }
+                    photo = PhotoEdit(Tone.valueOf(json.getString("tone")), Sticker.valueOf(json.getString("sticker")),
+                        Face(json.getDouble("x").toFloat(), json.getDouble("y").toFloat(), json.getDouble("size").toFloat()))
+                    anchored = json.getBoolean("anchored")
+                    depth = json.getBoolean("depth")
+                    cover = json.getLong("cover")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+internal fun MomentEditor(
+    api: GardenApi, person: Relationship, opening: String, filter: String,
+    onClose: () -> Unit, onSuccess: (Mood) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val draft = rememberSaveable(person.id, saver = Draft.saver) {
+        Draft(Mood.entries.firstOrNull { it.key == filter } ?: Mood.Daily)
+    }
+    var sourceUri by rememberSaveable { mutableStateOf<String?>(null) }
+    var triggered by rememberSaveable { mutableStateOf(false) }
+    var sending by remember { mutableStateOf(false) }
+    var polishing by remember { mutableStateOf(false) }
+    var suggestion by rememberSaveable { mutableStateOf<String?>(null) }
+    var author by rememberSaveable { mutableStateOf("") }
+    var discard by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var preview by remember { mutableStateOf<MediaFile?>(null) }
+    val busy = sending || sourceUri != null || polishing
+    val filePicker = rememberLauncherForActivityResult(PickVisualMedia()) { result ->
+        if (result != null) sourceUri = result.toString()
+    }
+    var cameraMenu by rememberSaveable { mutableStateOf(false) }
+    var capturePath by rememberSaveable { mutableStateOf<String?>(null) }
+    fun singleFile(file: File) = FileProvider.getUriForFile(context, context.packageName + ".capture", file)
+    fun cleanupCapture() {
+        capturePath?.let { File(it).delete() }
+        capturePath = null
+    }
+    val camera = rememberLauncherForActivityResult(StartActivityForResult()) { shot ->
+        val file = capturePath?.let { File(it) }
+        if (shot.resultCode == Activity.RESULT_OK && file != null && file.length() > 0) {
+            sourceUri = singleFile(file).toString()
+        } else {
+            if (shot.resultCode == Activity.RESULT_OK) error = "相机没有返回文件，请从相册选择"
+            cleanupCapture()
+        }
+    }
+    fun shoot(video: Boolean) {
+        cameraMenu = false
+        error = null
+        try {
+            val dir = File(context.cacheDir, "capture").apply { mkdirs() }
+            dir.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 86400000 }
+                ?.forEach { it.delete() }
+            val file = File.createTempFile("shot", if (video) ".mp4" else ".jpg", dir)
+            capturePath = file.absolutePath
+            val output = singleFile(file)
+            val action = if (video) MediaStore.ACTION_VIDEO_CAPTURE else MediaStore.ACTION_IMAGE_CAPTURE
+            camera.launch(Intent(action).apply {
+                putExtra(MediaStore.EXTRA_OUTPUT, output)
+                clipData = ClipData.newRawUri("output", output)
+                addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                if (video) {
+                    putExtra(MediaStore.EXTRA_DURATION_LIMIT, 15)
+                    putExtra(MediaStore.EXTRA_SIZE_LIMIT, 48L * 1024 * 1024)
+                }
+            })
+        } catch (e: Exception) {
+            cleanupCapture()
+            error = "设备没有可用相机，请从相册选择"
+        }
+    }
+    fun pick(video: Boolean) {
+        error = null
+        try {
+            filePicker.launch(PickVisualMediaRequest(if (video) PickVisualMedia.VideoOnly else PickVisualMedia.ImageOnly))
+        } catch (e: Exception) {
+            error = e.messageForUser("无法打开系统相册")
+        }
+    }
+    LaunchedEffect(opening) {
+        if (opening != "text" && !triggered) {
+            triggered = true
+            pick(opening == "video")
+        }
+    }
+    LaunchedEffect(sourceUri) {
+        val source = sourceUri ?: return@LaunchedEffect
+        try {
+            draft.setFile(pickFile(context, Uri.parse(source)))
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            error = e.messageForUser("导入失败，请选择其他文件")
+        }
+        cleanupCapture()
+        sourceUri = null
+    }
+    fun leave() {
+        if (sending) return
+        if (draft.text.isNotEmpty() || draft.need.isNotEmpty() || draft.media != null) discard = true
+        else onClose()
+    }
+    fun publish() {
+        if (busy) return
+        sending = true
+        error = null
+        scope.launch {
+            try {
+                val media = draft.media
+                if (media != null && draft.uploaded == null) {
+                    draft.uploaded = uploadMedia(api, media, draft.photo)
+                }
+                api.post("moments/${person.id}", draft.asJson())
+                media?.file?.delete()
+                onSuccess(draft.mood)
+            } catch (e: Exception) {
+                error = e.messageForUser("保存失败，请检查连接后重试")
+            } finally { sending = false }
+        }
+    }
+    fun polish() {
+        if (busy || draft.text.isBlank()) return
+        polishing = true
+        error = null
+        suggestion = null
+        scope.launch {
+            try {
+                val proposal = api.post("polish", JSONObject().put("text", draft.text.trim()).put("kind", draft.mood.key))
+                author = proposal.optString("source")
+                suggestion = proposal.getString("text")
+            } catch (e: Exception) {
+                error = e.messageForUser("润色失败，原文已保留")
+            } finally { polishing = false }
+        }
+    }
+    Dialog(onDismissRequest = ::leave, properties = DialogProperties(
+        usePlatformDefaultWidth = false, decorFitsSystemWindows = false
+    )) {
+        com.example.iloveyou.ui.components.PaperBars()
+        val focus = LocalFocusManager.current
+        Column(Modifier.fillMaxSize().background(Paper).safeDrawingPadding().imePadding()) {
+            Row(Modifier.fillMaxWidth().padding(start = 5.dp, end = 15.dp, top = 5.dp, bottom = 5.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = ::leave, enabled = !sending) {
+                    Icon(Icons.Default.Close, "关闭编辑", tint = Ink)
+                }
+                Column(Modifier.weight(1f).padding(horizontal = 5.dp)) {
+                    Text("记一笔", fontWeight = FontWeight.SemiBold, color = Ink, fontSize = 19.sp)
+                    Text("写给 · " + person.name, fontSize = 13.sp, color = Mist, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis)
+                }
+                Button(
+                    modifier = Modifier.testTag("momentPublish"),
+                    enabled = !busy && (draft.body.isNotBlank() || draft.media != null) && draft.body.length <= 6000,
+                    onClick = { focus.clearFocus(); publish() },
+                    colors = ButtonDefaults.buttonColors(containerColor = Plum)
+                ) { Text(if (sending) "发布中…" else "发布") }
+            }
+            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Plum)
+            error?.let {
+                Text(it, modifier = Modifier.fillMaxWidth().background(RoseWash).padding(14.dp),
+                    color = Plum, fontSize = 14.sp)
+            }
+            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(start = 16.dp, end = 16.dp, bottom = 30.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (mood in Mood.entries) {
+                        CategoryChip(mood.title, draft.mood == mood, mood, !busy) {
+                            draft.mood = mood
+                            suggestion = null
+                        }
+                    }
+                }
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Color.White).padding(17.dp)) {
+                    val hint = when (draft.mood) {
+                        Mood.Sweet -> "哪一瞬间，你觉得被爱着？"
+                        Mood.Daily -> "今天发生了什么？"
+                        Mood.Conflict -> "发生了什么？那时你有什么感受？"
+                    }
+                    WritingArea(draft.text, hint, "momentBody", !busy, 4) {
+                        if (it.length <= 6000) {
+                            draft.text = it
+                            suggestion = null
+                        }
+                    }
+                    if (draft.mood == Mood.Conflict) {
+                        HorizontalDivider(Modifier.padding(vertical = 12.dp), color = Line)
+                        Text("我希望…", color = Pine, fontWeight = FontWeight.Medium)
+                        WritingArea(draft.need, "写下没说出口的需要（选填）", "momentNeed", !busy, 2) {
+                            if (it.length <= 1000) draft.need = it
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        if (draft.body.length >= 5500) Text("${draft.body.length} / 6000",
+                            color = if (draft.body.length > 6000) Plum else Mist, fontSize = 12.sp)
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick = { focus.clearFocus(); polish() }, enabled = !busy && draft.text.isNotBlank()) {
+                            Icon(Icons.Default.AutoAwesome, null, Modifier.size(17.dp))
+                            Text(if (polishing) "  润色中…" else "  AI 润色")
+                        }
+                    }
+                    suggestion?.let { candidate ->
+                        Column(Modifier.fillMaxWidth().background(RoseWash, RoundedCornerShape(14.dp)).padding(14.dp)) {
+                            Text(author, color = Plum, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text(candidate, color = Ink, lineHeight = 23.sp, modifier = Modifier.padding(top = 8.dp))
+                            Row(Modifier.align(Alignment.End)) {
+                                TextButton(enabled = !busy, onClick = { suggestion = null }) { Text("保留原文") }
+                                TextButton(enabled = !busy && candidate.length <= 6000, onClick = {
+                                    draft.text = candidate
+                                    suggestion = null
+                                }) { Text("采用") }
+                            }
+                        }
+                    }
+                }
+                val media = draft.media
+                if (sourceUri != null) {
+                    Text("正在准备影像…", color = Mist, fontSize = 14.sp)
+                } else if (media != null) {
+                    key(media.file.path) {
+                        if (media.isVideo) VideoEditor(draft, media, !busy) {
+                            preview = MediaFile(media.file, true)
+                        } else PhotoEditor(api, draft, media.file, !busy)
+                    }
+                }
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                    FilledTonalButton(
+                        enabled = !busy,
+                        colors = ButtonDefaults.filledTonalButtonColors(containerColor = PaleGreen, contentColor = Pine),
+                        onClick = { focus.clearFocus(); pick(false) }
+                    ) {
+                        Icon(Icons.Default.AddPhotoAlternate, null, Modifier.size(18.dp))
+                        Text(if (media == null) "  选照片" else "  换照片")
+                    }
+                    FilledTonalButton(
+                        enabled = !busy,
+                        colors = ButtonDefaults.filledTonalButtonColors(containerColor = RoseWash, contentColor = Plum),
+                        onClick = { focus.clearFocus(); pick(true) }
+                    ) {
+                        Icon(Icons.Default.Movie, null, Modifier.size(18.dp))
+                        Text(if (media == null) "  选短片" else "  换短片")
+                    }
+                    Box {
+                        FilledTonalIconButton(onClick = { focus.clearFocus(); cameraMenu = true }, enabled = !busy) {
+                            Icon(Icons.Default.PhotoCamera, "拍摄")
+                        }
+                        DropdownMenu(expanded = cameraMenu, onDismissRequest = { cameraMenu = false }) {
+                            DropdownMenuItem(text = { Text("拍照") }, onClick = { shoot(false) },
+                                leadingIcon = { Icon(Icons.Default.PhotoCamera, null) })
+                            DropdownMenuItem(text = { Text("录短片") }, onClick = { shoot(true) },
+                                leadingIcon = { Icon(Icons.Default.Videocam, null) })
+                        }
+                    }
+                    if (media != null) IconButton(enabled = !busy, onClick = { draft.setFile(null) }) {
+                        Icon(Icons.Default.DeleteOutline, "移除附件", tint = Mist)
+                    }
+                }
+                val tip = when {
+                    media != null -> "更换影像会替换当前附件"
+                    draft.mood == Mood.Conflict -> "心结会在树上长出苔点。等时机合适，再回来补写和解。"
+                    else -> "每篇可附一张照片或一段短片，最多 48 MB。"
+                }
+                Text(tip, fontSize = 13.sp, color = Mist, lineHeight = 20.sp)
+            }
+        }
+        preview?.let { media -> Viewer(media) { preview = null } }
+        if (discard) AlertDialog(
+            onDismissRequest = { discard = false },
+            title = { Text("放弃这篇点滴？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    draft.setFile(null)
+                    discard = false
+                    onClose()
+                }) { Text("放弃") }
+            },
+            dismissButton = { TextButton(onClick = { discard = false }) { Text("继续写") } }
+        )
+    }
+}
+
+@Composable
+private fun WritingArea(
+    text: String, hint: String, tag: String, enabled: Boolean, lines: Int,
+    onTextChange: (String) -> Unit
+) {
+    BasicTextField(
+        value = text,
+        onValueChange = onTextChange,
+        modifier = Modifier.fillMaxWidth().testTag(tag).padding(vertical = 5.dp),
+        enabled = enabled, minLines = lines, maxLines = 9,
+        textStyle = TextStyle(color = Ink, fontSize = 17.sp, lineHeight = 27.sp),
+        cursorBrush = SolidColor(Plum),
+        decorationBox = { inner ->
+            Box {
+                if (text.isEmpty()) Text(hint, color = Mist, fontSize = 16.sp, lineHeight = 27.sp)
+                inner()
+            }
+        }
+    )
+}
+
+
+@Composable
+private fun PhotoEditor(api: GardenApi, draft: Draft, file: File, enabled: Boolean) {
+    var source by remember { mutableStateOf<Bitmap?>(null) }
+    var filtered by remember { mutableStateOf<Bitmap?>(null) }
+    var preview by remember { mutableStateOf<Bitmap?>(null) }
+    var sample by remember { mutableStateOf<Bitmap?>(null) }
+    var detected by remember { mutableStateOf<Face?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(file) {
+        try {
+            val image = withContext(Dispatchers.IO) { decodePhoto(file, 1000) }
+            source = image
+            sample = withContext(Dispatchers.Default) {
+                val scale = 105f / maxOf(image.width, image.height)
+                Bitmap.createScaledBitmap(image, (image.width * scale).roundToInt().coerceAtLeast(1),
+                    (image.height * scale).roundToInt().coerceAtLeast(1), true)
+            }
+            detected = withContext(Dispatchers.Default) { detectFace(image) }
+            if (!draft.anchored && detected != null && enabled) draft.edit(draft.photo.copy(face = detected!!))
+        } catch (e: Exception) {
+            error = e.messageForUser("照片加载失败，请重新选择")
+        }
+    }
+    var asking by rememberSaveable { mutableStateOf(false) }
+    var applied by rememberSaveable { mutableStateOf("") }
+    if (asking) PhotoWish(api, { asking = false }) { look ->
+        draft.edit(draft.photo.copy(tone = look.tone, sticker = look.sticker))
+        draft.depth = look.depth
+        applied = listOfNotNull(look.from, look.tone.label, look.sticker.takeIf { it != Sticker.None }?.label,
+            if (look.depth) "3D 景深" else null).joinToString(" · ")
+    }
+    val current = draft.photo
+    LaunchedEffect(source, current.tone) {
+        source?.let { image ->
+            filtered = withContext(Dispatchers.Default) { develop(image, current.tone) }
+        }
+    }
+    LaunchedEffect(filtered, current.sticker, current.face) {
+        filtered?.let { image ->
+            if (current.sticker != Sticker.None) delay(26)
+            preview = withContext(Dispatchers.Default) { stamp(image, current) }
+        }
+    }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("照片工坊", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.weight(1f))
+            Row(Modifier.clip(CircleShape).background(RoseWash)
+                .clickable(enabled = enabled) { asking = true }.padding(horizontal = 10.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.AutoAwesome, null, Modifier.size(16.dp), tint = Plum)
+                Text(" 一句话修图", color = Plum, fontSize = 13.sp)
+            }
+            Spacer(Modifier.weight(1f))
+            Row(Modifier.clip(CircleShape).background(if (draft.depth) Pine else PaleGreen)
+                .clickable(enabled = enabled) { draft.depth = !draft.depth; applied = "" }
+                .padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                val tint = if (draft.depth) Color.White else Pine
+                Icon(Icons.Default.Layers, null, Modifier.size(17.dp), tint)
+                Text("  3D 景深", fontWeight = FontWeight.Medium, color = tint, fontSize = 14.sp)
+                if (draft.depth) Icon(Icons.Default.Check, "已开启", Modifier.padding(start = 5.dp).size(15.dp), tint)
+            }
+        }
+        Box(Modifier.fillMaxWidth().height(230.dp).clip(RoundedCornerShape(20.dp)).background(Line),
+            contentAlignment = Alignment.Center) {
+            val image = preview
+            when {
+                image != null -> {
+                    val place: ((Offset) -> Unit)? = if (enabled && current.sticker != Sticker.None) {
+                        { p ->
+                            draft.anchored = true
+                            draft.edit(current.copy(face = current.face.copy(x = p.x, y = p.y)))
+                        }
+                    } else null
+                    PhotoStage(image, draft.depth, Modifier.fillMaxSize(), place = place)
+                }
+                error != null -> Text(error.orEmpty(), color = Plum)
+                else -> CircularProgressIndicator()
+            }
+        }
+        if (applied.isNotEmpty()) Text(applied, color = Plum, fontSize = 13.sp)
+        if (draft.depth) {
+            Text(if (current.sticker == Sticker.None) "轻点选焦点 · 拖动照片感受景深" else "轻点调整贴纸 · 拖动感受景深",
+                color = Pine, fontSize = 13.sp)
+        }
+        sample?.let { thumb ->
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                for (tone in Tone.entries) {
+                    val selected = tone == current.tone
+                    val thumbnail = remember(thumb, tone) { develop(thumb, tone) }
+                    Column(Modifier.clip(RoundedCornerShape(12.dp)).clickable(enabled = enabled) {
+                        applied = ""
+                        draft.edit(current.copy(tone = tone))
+                    }, horizontalAlignment = Alignment.CenterHorizontally) {
+                        Image(thumbnail.asImageBitmap(), null, Modifier.size(60.dp)
+                            .border(if (selected) 2.dp else 0.dp, if (selected) Plum else Line, RoundedCornerShape(12.dp))
+                            .padding(3.dp).clip(RoundedCornerShape(9.dp)), contentScale = ContentScale.Crop)
+                        Text(tone.label, color = if (selected) Plum else Mist,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+        Text("表情贴纸", color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (stamp in Sticker.entries) {
+                CategoryChip(stamp.label, stamp == current.sticker, enabled = enabled) {
+                    applied = ""
+                    draft.edit(current.copy(sticker = stamp))
+                }
+            }
+        }
+        if (current.sticker != Sticker.None) {
+            Text(if (detected != null && !draft.anchored) "已自动对齐脸部 · 轻点可微调"
+                else "轻点双眼之间，贴纸会移动到那里", color = Mist, fontSize = 13.sp)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("大小", color = Ink, fontSize = 14.sp)
+                Slider(current.face.size, onValueChange = {
+                    draft.anchored = true
+                    draft.edit(current.copy(face = current.face.copy(size = it)))
+                }, modifier = Modifier.weight(1f), valueRange = .055f.. .5f, enabled = enabled)
+                TextButton(onClick = {
+                    draft.anchored = false
+                    draft.edit(current.copy(face = detected ?: PhotoEdit().face))
+                }, enabled = enabled) { Text("复位") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VideoEditor(draft: Draft, clip: Import, enabled: Boolean, play: () -> Unit) {
+    var duration by remember { mutableLongStateOf(0) }
+    var preview by remember { mutableStateOf<Bitmap?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var timeline by remember { mutableStateOf(emptyList<Bitmap>()) }
+    val cover = draft.cover
+    LaunchedEffect(clip, cover) {
+        if (duration != 0L) delay(150)
+        try {
+            val full = withContext(Dispatchers.IO) { videoFrame(clip.file, cover, 900) }
+            duration = full.duration
+            preview = full.bitmap
+            error = null
+        } catch (e: Exception) {
+            error = e.messageForUser("封面加载失败，请选其他时间点")
+        }
+    }
+    LaunchedEffect(clip, duration) {
+        if (duration == 0L) return@LaunchedEffect
+        for (index in 0..5) {
+            val frame = withContext(Dispatchers.IO) {
+                runCatching { videoFrame(clip.file, duration * index / 6, 180).bitmap }.getOrNull()
+            } ?: break
+            timeline = timeline + frame
+        }
+    }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("短片封面", Modifier.weight(1f), color = Ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            Text(clipTime(draft.cover) + " / " + clipTime(duration), color = Pine, fontSize = 14.sp)
+        }
+        Box(Modifier.fillMaxWidth().height(220.dp).clip(RoundedCornerShape(18.dp))
+            .background(Color(0xff29252A)).clickable(enabled = enabled, onClick = play),
+            contentAlignment = Alignment.Center) {
+            preview?.let {
+                Image(it.asImageBitmap(), "预览短片", Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                Icon(Icons.Default.PlayArrow, "播放短片", Modifier.size(50.dp)
+                    .background(Color.Black.copy(.52f), CircleShape).padding(10.dp), Color.White)
+            } ?: if (error == null) CircularProgressIndicator(color = Color.White) else Unit
+        }
+        error?.let { status -> Text(status, color = Plum) }
+        Row(Modifier.fillMaxWidth().height(54.dp).clip(RoundedCornerShape(10.dp)).background(Line)) {
+            repeat(6) { slot ->
+                Box(Modifier.weight(1f).fillMaxHeight()) {
+                    timeline.getOrNull(slot)?.let { frame ->
+                        Image(frame.asImageBitmap(), "封面 ${slot+1}", Modifier.fillMaxSize()
+                            .clickable(enabled = enabled) { draft.cover = duration * slot / 6 },
+                            contentScale = ContentScale.Crop)
+                    }
+                }
+            }
+        }
+        if (duration > 1) Slider(
+            value = cover.coerceIn(0L, duration - 1).toFloat(),
+            onValueChange = { draft.cover = it.toLong() },
+            valueRange = 0f..(duration - 1).toFloat(), enabled = enabled
+        )
+        Text("拖动或轻点时间轴选封面，轻点画面播放", fontSize = 13.sp, color = Mist)
+    }
+}
+

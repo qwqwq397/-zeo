@@ -1,0 +1,4 @@
+fastapi>=0.121,<1
+uvicorn>=0.38,<1
+SQLAlchemy>=2.0.44,<2.1
+argon2-cffi>=25.1,<26

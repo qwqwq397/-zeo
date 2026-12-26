@@ -1,0 +1,107 @@
+"""Run installed debug APKs against a disposable database on the Android emulator."""
+import os
+from pathlib import Path
+import socket
+import sqlite3
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import time
+from urllib.request import urlopen
+
+PACKAGE = "com.example.iloveyou.meijian"
+ADB = ["adb", "-s", os.environ.get("ANDROID_SERIAL", "emulator-5554")]
+TESTS = ["registerAndRotate", "relaunchAndRetry", "drawerAndAccounts", "secondAccountOfflineExit",
+         "changeAccountWithoutRestart", "portraitAndChatSurviveSwitch",
+         "writePolishResolveAndWater", "coTendWithAnotherUser"]
+
+
+def run(path):
+    process = None
+    log = path.parent / "requests.log"
+
+    def stop():
+        nonlocal process
+        if process:
+            process.terminate()
+            process.wait(timeout=10)
+            process = None
+
+    def start():
+        nonlocal process
+        with log.open("a") as output:
+            process = subprocess.Popen(
+                [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1",
+                 "--port", "8765"], stdout=output,
+                env=dict(os.environ, ILOVEYOU_DB=str(path), ILOVEYOU_ENV="development",
+                         DEEPSEEK_API_KEY="", MEIJIAN_LOCAL_AI="0"),
+            )
+        for _ in range(100):
+            if process.poll() is not None:
+                raise RuntimeError("Service failed to start")
+            try:
+                with urlopen("http://127.0.0.1:8765/health", timeout=1):
+                    return
+            except OSError:
+                time.sleep(.1)
+        raise TimeoutError("Service not ready")
+
+    try:
+        start()
+        for test in (sys.argv[1:] or TESTS):
+            subprocess.run(ADB + ["shell", "am", "force-stop", PACKAGE], check=True)
+            cmd = ADB + ["shell", "am", "instrument", "-w", "-r", "-e", "live", "true",
+                         "-e", "class", f"com.example.iloveyou.AccountFlowTest#{test}",
+                         f"{PACKAGE}.test/androidx.test.runner.AndroidJUnitRunner"]
+            success = False
+            print(test, flush=True)
+            with subprocess.Popen(cmd, text=True, stdout=subprocess.PIPE) as runner:
+                for line in runner.stdout:
+                    if line.startswith("INSTRUMENTATION_STATUS: step="):
+                        step = line.strip().split("=", 1)[1]
+                        print(step, flush=True)
+                        if step in ("welcome", "drawer", "plant", "secondAccount"):
+                            folder = Path("../android/app/build/reports/account")
+                            folder.mkdir(parents=True, exist_ok=True)
+                            with (folder / (step + ".png")).open("wb") as image:
+                                subprocess.run(ADB + ["exec-out", "screencap", "-p"], stdout=image, check=True)
+                        if step == "expire":
+                            with sqlite3.connect(path) as db:
+                                db.execute("UPDATE sessions SET expires_at='2000-01-01 00:00:00'")
+                        if step == "exited":
+                            state = subprocess.check_output(ADB + ["shell", "dumpsys", "activity",
+                                                                   "activities"], text=True)
+                            assert not any("topResumedActivity" in s and PACKAGE in s for s in state.splitlines())
+                        if step == "offline":
+                            stop()
+                        elif step == "online":
+                            start()
+                        elif step in ("mismatch", "registered"):
+                            count = log.read_text().count("POST /api/v1/auth/register ")
+                            print("registration requests", count)
+                            assert count == int(step == "registered")
+                    elif "OK (1 test)" in line:
+                        success = True
+                    elif "INSTRUMENTATION_" not in line:
+                        print(line.rstrip())
+            if not success:
+                raise RuntimeError(test + " failed")
+            print("PASS", test)
+        with sqlite3.connect(path) as db:
+            print("Accounts", db.execute("SELECT count(*) FROM users").fetchone()[0])
+    finally:
+        stop()
+        for line in log.read_text().splitlines():
+            if "/api/v1/" in line:
+                print(line.split('"')[1], line.split('"')[-1].strip())
+
+
+if __name__ == "__main__":
+    with socket.socket() as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("127.0.0.1", 8765))
+    if int(subprocess.check_output(ADB + ["shell", "getprop", "ro.build.version.sdk"])) >= 37:
+        subprocess.run(ADB + ["shell", "pm", "grant", PACKAGE,
+                              "android.permission.ACCESS_LOCAL_NETWORK"], check=True)
+    with TemporaryDirectory() as tmp:
+        run(Path(tmp) / "test.sqlite3")
