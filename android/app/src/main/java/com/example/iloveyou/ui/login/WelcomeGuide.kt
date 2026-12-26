@@ -1,6 +1,7 @@
 package com.example.iloveyou.ui.login
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
@@ -11,9 +12,12 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -36,35 +40,46 @@ import kotlinx.coroutines.withContext
 private data class GuidePage(val chapter: String, val title: String, val body: String)
 private val guide = listOf(
     GuidePage("初见", "先为一个人种一株梅",
-        "注册后，点右上角的「切换你」，再选「添加一个你」。可以写下在意的人的名字，也可以选「理想中的自己」。"),
+        "点右上角「切换对象」里的「添加对象」，写下在意的人的名字，点「种下梅树」。你也可以为理想中的自己种一株。"),
     GuidePage("落笔", "把小事写成点滴",
-        "在「日常点滴」里写一句话，选「甜蜜」再发布。加一张照片或一段短片也可以。记得先看一眼右上角，确认写给谁。"),
+        "先看右上角，确认写给谁。在「点滴」里写一句话，选「甜蜜」再发布。也可以配一张照片或一段短片。"),
     GuidePage("花信", "在花间，重温那一天",
-        "打开「植物」，点树上的亮光就能回看点滴。试着碰一下这株梅树，看看上一页的小事。")
+        "在「梅园」轻触树上的亮光，就能回看点滴。现在碰一碰上面的梅树，读读刚才写下的那句话。")
 )
 
 @Composable
 fun WelcomeGuide(replay: Boolean = false, reduceMotion: Boolean = false, onFinish: () -> Unit) {
+    val motion = motionAllowed(reduceMotion)
+    val entry = opening(motion, 560)
     val pager = rememberPagerState { guide.size }
     val scope = rememberCoroutineScope()
     fun turn(page: Int) {
         scope.launch {
-            if (reduceMotion) pager.scrollToPage(page) else pager.animateScrollToPage(page)
+            if (!motion) pager.scrollToPage(page) else pager.animateScrollToPage(page, animationSpec = tween(350))
         }
     }
     BackHandler {
         if (pager.currentPage > 0) turn(pager.currentPage - 1) else onFinish()
     }
     BoxWithConstraints(Modifier.fillMaxSize().background(Paper)) {
-        val illustration = (maxHeight * .47f).coerceIn(170.dp, minOf(maxWidth * 1.04f, 460.dp).coerceAtLeast(170.dp))
+        val compact = maxHeight < 690.dp || maxWidth < 355.dp
+        val illustration = (maxHeight * (if (compact) .36f else .455f))
+            .coerceIn(145.dp, minOf(maxWidth * 1.04f, 460.dp).coerceAtLeast(145.dp))
         Column(Modifier.fillMaxSize().navigationBarsPadding()) {
             HorizontalPager(state = pager, modifier = Modifier.weight(1f).fillMaxWidth(),
                 verticalAlignment = Alignment.Top) { index ->
                 val step = guide[index]
-                var opened by remember { mutableStateOf(false) }
+                var opened by rememberSaveable { mutableStateOf(false) }
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
                     horizontalAlignment = Alignment.CenterHorizontally) {
-                    Box(Modifier.fillMaxWidth().height(illustration)) {
+                    Box(Modifier.fillMaxWidth().height(illustration).clipToBounds().graphicsLayer {
+                        if (motion) {
+                            val offset = pager.currentPage - index + pager.currentPageOffsetFraction
+                            translationX = offset * size.width * .15f
+                            scaleX = 1f + (1f - entry.value) * .055f
+                            scaleY = scaleX
+                        }
+                    }) {
                         when (index) {
                             0 -> Image(painterResource(R.drawable.plum_cover), null,
                                 Modifier.matchParentSize(), contentScale = ContentScale.Crop, alignment = Alignment.TopCenter)
@@ -72,22 +87,31 @@ fun WelcomeGuide(replay: Boolean = false, reduceMotion: Boolean = false, onFinis
                                 Image(painterResource(R.drawable.valley), null,
                                     Modifier.matchParentSize(), contentScale = ContentScale.Crop, alignment = Alignment.CenterStart)
                                 Image(painterResource(R.drawable.buddy), null,
-                                    Modifier.align(Alignment.Center).size(illustration * .38f).rotate(-9f))
+                                    Modifier.align(Alignment.Center).size(illustration * .38f).graphicsLayer {
+                                        val distance = if (motion) pager.currentPage - index + pager.currentPageOffsetFraction else 0f
+                                        rotationZ = -9f - 12f * distance
+                                        translationY = distance * size.height * -.20f
+                                    })
                             }
-                            else -> FirstTree(reduceMotion) { opened = !opened }
+                            else -> FirstTree(!motion) { opened = !opened }
                         }
                         Box(Modifier.fillMaxWidth().fillMaxHeight(.24f).align(Alignment.BottomCenter)
                             .background(Brush.verticalGradient(listOf(Color.Transparent, Paper))))
                     }
-                    Column(Modifier.widthIn(max = 470.dp).fillMaxWidth().padding(horizontal = 30.dp, vertical = 12.dp),
+                    Column(Modifier.widthIn(max = 470.dp).fillMaxWidth()
+                        .padding(horizontal = if (compact) 22.dp else 30.dp, vertical = 12.dp)
+                        .graphicsLayer {
+                            alpha = .42f + .58f * entry.value
+                            translationY = (1f - entry.value) * 16f * density
+                        },
                         horizontalAlignment = Alignment.CenterHorizontally) {
                         Text("第${"一二三"[index]}章  ·  ${step.chapter}", color = Rose, fontSize = 14.sp,
                             letterSpacing = 2.sp, textAlign = TextAlign.Center)
                         Text(step.title, Modifier.padding(vertical = 14.dp).semantics { heading() },
-                            fontFamily = BrushFont, fontSize = 32.sp, lineHeight = 40.sp,
+                            fontFamily = BrushFont, fontSize = if (compact) 27.sp else 32.sp, lineHeight = if (compact) 34.sp else 40.sp,
                             color = Ink, textAlign = TextAlign.Center)
                         Text(step.body, color = Ink, fontSize = 16.sp, lineHeight = 27.sp, textAlign = TextAlign.Start)
-                        Spacer(Modifier.height(20.dp))
+                        Spacer(Modifier.height(if (compact) 12.dp else 20.dp))
                         when {
                             index == 0 -> Text("添加后不会通知对方，点滴不会自动分享。", color = Pine, fontSize = 14.sp)
                             index == 1 || opened -> Text("“下雨了，你悄悄把伞往我这边挪了挪。”",
@@ -100,7 +124,8 @@ fun WelcomeGuide(replay: Boolean = false, reduceMotion: Boolean = false, onFinis
             Row(Modifier.align(Alignment.CenterHorizontally).widthIn(max = 490.dp).fillMaxWidth()
                 .padding(horizontal = 22.dp, vertical = 16.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                if (pager.currentPage > 0) IconButton({ turn(pager.currentPage - 1) }) {
+                if (pager.currentPage > 0) IconButton({ turn(pager.currentPage - 1) },
+                    enabled = !pager.isScrollInProgress) {
                     Icon(Icons.AutoMirrored.Outlined.ArrowBack, "上一步", tint = Ink)
                 }
                 repeat(guide.size) { index ->
@@ -139,7 +164,8 @@ private fun FirstTree(reduceMotion: Boolean, read: () -> Unit) {
         art?.let { print ->
             GardenMotion(print, false, 5, 0, Modifier.fillMaxSize().wrapContentSize(Alignment.Center)
                 .aspectRatio(400f / 418f).clearAndSetSemantics { }, !reduceMotion) { _, _ -> read() }
-            Box(Modifier.matchParentSize().clickable(onClickLabel = "读示例点滴", onClick = read))
+            Box(Modifier.matchParentSize().semantics { contentDescription = "开花的梅树" }
+                .clickable(onClickLabel = "读示例点滴", onClick = read))
         }
     }
 }

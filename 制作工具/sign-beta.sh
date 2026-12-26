@@ -8,7 +8,7 @@ export PATH="$JAVA_HOME/bin:$PATH"
 tools="${ANDROID_HOME:-$HOME/Library/Android/sdk}/build-tools/36.0.0"
 store="${MEIJIAN_SIGN_DIR:-$PWD/../.meijian-signing}"
 unsigned=android/app/build/outputs/apk/beta/app-beta-unsigned.apk
-file=梅间-1.2.0.apk
+file=梅间-1.3.0.apk
 if [[ "${1:-}" = "--init" ]]; then
     mkdir -m 700 "$store"
     openssl rand -hex 32 > "$store/beta-pass"
@@ -16,8 +16,8 @@ if [[ "${1:-}" = "--init" ]]; then
         -storetype PKCS12 -keystore "$store/beta.p12" -storepass:file "$store/beta-pass" \
         -dname "CN=Meijian Internal Testing"
 fi
-test -f "$store/beta.p12" && test -f "$store/beta-pass" || { echo "缺少内测签名文件，请恢复原文件"; exit 1; }
-"$tools/aapt" dump badging "$unsigned" | grep -F "package: name='com.example.iloveyou.meijian.beta' versionCode='13' versionName='1.2.0'"
+test -f "$store/beta.p12" && test -f "$store/beta-pass" || { echo "缺少原签名文件，请恢复原文件"; exit 1; }
+"$tools/aapt" dump badging "$unsigned" | grep -F "package: name='com.example.iloveyou.meijian.beta' versionCode='15' versionName='1.3.0'"
 "$tools/zipalign" -c -P 16 4 "$unsigned"
 mkdir -p 交付
 "$tools/apksigner" sign --ks "$store/beta.p12" --ks-key-alias meijian-beta \

@@ -37,15 +37,19 @@ class ProviderError(Exception):
         self.uncertain = uncertain
 
 
+class QuotaExhausted(ProviderError):
+    """Stop accepting new submissions even if another client used the balance."""
+
+
 def _unconfirmed(submitting: bool) -> ProviderError:
     if submitting:
-        return ProviderError("腾讯云可能已受理，请先核实用量，避免重复扣费", uncertain=True)
+        return ProviderError("暂时无法确认是否已提交，请勿重复生成", uncertain=True)
     return ProviderError("暂时查不到腾讯云的生成进度", retryable=True)
 
 
 def _rejected(status: int, code: str, submitting: bool) -> ProviderError:
     if status == 402 or code in {"401007", "401008", "403004", "OperationDenied.InsufficientBalance"}:
-        return ProviderError("腾讯云生成额度不可用，请检查体验包和账户余额")
+        return QuotaExhausted("免费生成额度已不可用，已暂停提交")
     if status in (401, 403) or code.startswith(("401", "403", "AuthFailure")):
         return ProviderError("腾讯云鉴权失败，请检查服务端密钥和模型权限")
     if status == 429 or code.startswith("429"):

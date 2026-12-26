@@ -50,7 +50,7 @@ class CompactFrameTest {
         ui.onNodeWithTag("person1").assertDoesNotExist()
         InstrumentationRegistry.getInstrumentation().sendStatus(2, Bundle().apply { putString("step","empty-pair") })
         if (InstrumentationRegistry.getArguments().getString("capture") == "true") Thread.sleep(900)
-        ui.onNodeWithText("添加一个你").performClick()
+        ui.onNodeWithText("添加对象").performClick()
         ui.onNodeWithTag("person1").performScrollTo().assertIsDisplayed().performClick()
         assertEquals("persontrue", clicked)
         ui.onNodeWithTag("dress1").performScrollTo().assertIsDisplayed().performClick()

@@ -9,7 +9,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column, relationship
 
 from app.db.database import Base, Relationship, db_path, utc_now
 from app.db.garden import Media, Moment
-from app.environment import DEMO_ENABLED
+from app.environment import BETA, DEMO_ENABLED
 from app.modules.media.router import MEDIA_DIR
 
 ROOT = db_path.parent / (db_path.name + ".portraits")
@@ -20,6 +20,7 @@ READABLE = ("preview", "saved")
 CONSENT = "hy-3d-3.6-flash-v1"
 LEASE_TTL = timedelta(seconds=90)
 QUEUE_TTL = timedelta(minutes=5)
+MAX_ACTIVE = 3  # Bound accepted work while a remote job is taking a long time.
 REMOTE_TTL = timedelta(hours=23)  # Tencent job IDs and result links expire after 24 h.
 
 
@@ -31,13 +32,27 @@ class SampleGarden(Base):
 
 
 class Generator(Base):
-    """One optional, separately running worker per DB. No credential in the API."""
+    """Single-account lease for local development."""
 
     __tablename__ = "portrait_generator"
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
     max_attempts: Mapped[int]
     heartbeat: Mapped[datetime]
+
+
+class SharedGenerator(Base):
+    """Beta's free allowance. Never use an account ID as a wildcard."""
+
+    __tablename__ = "portrait_shared_generator"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    max_attempts: Mapped[int]
+    expires_at: Mapped[datetime]
+    exhausted: Mapped[bool] = mapped_column(default=False)
+    heartbeat: Mapped[datetime | None]
+
+    def available(self, now: datetime) -> bool:
+        return not self.exhausted and now < self.expires_at
 
 
 class CloudJob(Base):
@@ -83,10 +98,18 @@ def used_attempts(db: Session) -> int:
 
 
 def remaining(db: Session, uid: int) -> int | None:
-    # Called inside the same write transaction as start(). Only one job may queue.
-    worker = db.get(Generator, 1)
-    if (not worker or worker.user_id != uid or worker.heartbeat + LEASE_TTL <= utc_now()
-            or db.get(SampleGarden, uid) is not None):
+    # start() checks and reserves under BEGIN IMMEDIATE. Each active job counts
+    # exactly once, either as a reservation or as a submission.
+    if db.get(SampleGarden, uid) is not None:
+        return None
+    now = utc_now()
+    worker = db.get(SharedGenerator if BETA else Generator, 1)
+    if not worker or not worker.heartbeat or worker.heartbeat + LEASE_TTL <= now:
+        return None
+    if isinstance(worker, SharedGenerator):
+        if not worker.available(now):
+            return 0
+    elif worker.user_id != uid:
         return None
     reserved = db.scalar(select(func.count()).select_from(CloudJob)
                          .join(Take, Take.id == CloudJob.take_id)

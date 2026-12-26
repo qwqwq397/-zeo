@@ -48,8 +48,8 @@ internal data class PortraitTake(
         "queued" -> "正在排队"
         "processing" -> if (sample) "正在准备示例" else when (phase) {
             "submitting" -> "正在提交给腾讯云"
-            "generating" -> "混元正在生成模型"
-            "downloading" -> "正在取回模型"
+            "generating" -> "正在生成立体人物形象"
+            "downloading" -> "正在加载立体形象"
             "uncertain" -> "等待确认受理状态"
             else -> "正在生成"
         }
@@ -238,9 +238,17 @@ internal class PortraitBook(val api: GardenApi, val rid: Long, private val entry
             // An interrupted POST may already have started a billable job. Reconcile by
             // GET before enabling the form again, retaining this composition's client_id.
             if (hunyuan) {
+                // A different account can claim the last slot while the dialog is open.
+                // A rejected POST never triggers another POST. Reconcile the timeline
+                // and keep the user's crop unless this photo already has a task.
+                if (e is GardenHttpError && (e.status == 409 || e.status == 429)) {
+                    refresh()
+                    if (page != PortraitPage.Compose || !canStart) return
+                    throw e
+                }
                 ready = false
                 if (e !is GardenHttpError || e.status >= 500 || e.status == 408) {
-                    throw IOException("未能确认是否已提交。请先重新读取档案，避免重复扣费。", e)
+                    throw IOException("暂时无法确认提交结果，请先重新读取档案，避免重复消耗额度。", e)
                 }
             }
             throw e

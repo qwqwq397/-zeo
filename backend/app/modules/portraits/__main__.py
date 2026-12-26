@@ -8,10 +8,12 @@ import sqlite3
 import sys
 import warnings
 from contextlib import closing
+from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from app.db.database import db_path
+from app.environment import BETA
 from app.modules.portraits.cloud_worker import run
 from app.modules.portraits.tencent import valid_key
 
@@ -43,12 +45,28 @@ def prompt() -> dict:
         raise SystemExit("请输入正整数。")
     limit = int(value) if value else max(1, used)
     print(f"本次最多还可提交 {max(0, limit - used)} 次。仅在手机确认外发后提交新任务。")
+    return {"username": name, "uid": uid, "limit": limit, "key": read_key()}
+
+
+def read_key() -> str:
+    if not sys.stdin.isatty():
+        raise SystemExit("请在交互式终端输入密钥。")
     with warnings.catch_warnings():
         warnings.simplefilter("error", getpass.GetPassWarning)
         secret = getpass.getpass("粘贴腾讯云 Key 列复制的完整密钥（输入时不可见），然后回车  ").strip()
     if not valid_key(secret):
         raise SystemExit("密钥格式不符合要求。请复制 Key 栏的原值，勿使用左侧 ID 或带星号的文本。")
-    return {"username": name, "uid": uid, "limit": limit, "key": secret}
+    return secret
+
+
+def free_plan() -> tuple[int, datetime]:
+    # Limits are configured separately from the API key. A legacy credential
+    # alone must never enable a shared paid endpoint.
+    limit = int(os.environ["MEIJIAN_PORTRAIT_MAX_ATTEMPTS"])
+    until = datetime.fromisoformat(os.environ["MEIJIAN_PORTRAIT_FREE_UNTIL"])
+    if not BETA or until.tzinfo is None or not 1 <= limit <= 99_999_999:
+        raise SystemExit("请配置内测共享额度和带时区的免费体验截止时间。")
+    return limit, until.astimezone(timezone.utc).replace(tzinfo=None)
 
 
 def main():
@@ -64,7 +82,7 @@ def main():
     if args.configure_beta:
         if os.geteuid() or db_path != Path("/var/lib/meijian-media/beta/garden.sqlite3"):
             raise SystemExit("请使用 Ubuntu 内测服务的管理员配置入口。")
-        config = prompt()
+        config = {"key": read_key()}
         path = Path("/etc/meijian-media") / CREDENTIAL
         with NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as out:
             temporary = Path(out.name)
@@ -77,13 +95,18 @@ def main():
                 temporary.unlink(missing_ok=True)
         print("已保存到仅管理员可读的凭据文件，重启独立生成服务后生效。")
         return
+    until = None
     if args.systemd:
+        uid = None
+        limit, until = free_plan()
         config = json.loads((Path(os.environ["CREDENTIALS_DIRECTORY"]) / CREDENTIAL).read_text())
     else:
         config = prompt()
-    uid, _ = account(config["username"])
-    limit = config["limit"]
-    if (config["uid"] != uid or not valid_key(config["key"]) or type(limit) is not int
+        uid, _ = account(config["username"])
+        if uid != config["uid"]:
+            raise SystemExit("本机账号已变更，请重新配置。")
+        limit = config["limit"]
+    if (not valid_key(config["key"]) or type(limit) is not int
             or not 1 <= limit <= 99_999_999):
         raise SystemExit("三维授权无效，请重新配置。")
 
@@ -91,7 +114,7 @@ def main():
         # The Mac launcher removes the marker on stop and replaces it on restart.
         return session is None or (marker.exists() and marker.read_bytes() == session)
 
-    run(uid, limit, config["key"], active)
+    run(uid, limit, config["key"], active, free_until=until)
 
 
 if __name__ == "__main__":

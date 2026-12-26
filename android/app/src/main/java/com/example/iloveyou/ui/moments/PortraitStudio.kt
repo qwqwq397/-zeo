@@ -5,7 +5,6 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -18,7 +17,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -111,7 +109,7 @@ private fun PortraitBody(book: PortraitBook, back: () -> Unit) {
             if (book.busy) CircularProgressIndicator(Modifier.size(20.dp), color = Pine, strokeWidth = 2.dp)
             else if (book.ready && book.page == PortraitPage.Timeline) {
                 IconButton(onClick = { book.run(scope) { book.refresh() } }) {
-                    Icon(Icons.Default.Refresh, "刷新档案", tint = Pine)
+                    Icon(Icons.Default.Refresh, if (book.sample) "刷新档案" else "刷新档案和额度", tint = Pine)
                 }
                 TextButton(onClick = { book.choose() }) {
                     Icon(Icons.Default.Add, null, Modifier.size(18.dp), tint = Pine)
@@ -240,7 +238,7 @@ private fun PortraitChooser(book: PortraitBook) {
                     Text(if (issue != null) "重试" else "更早的照片", color = Pine)
                 }
             } else if (photos.isEmpty()) {
-                Text("这里还没有照片。请先在日常点滴里记一笔，附上一张照片。", color = Ink)
+                Text("这里还没有照片。先到「点滴」记一笔，附上一张照片。", color = Ink)
             }
         }
     }
@@ -249,7 +247,7 @@ private fun PortraitChooser(book: PortraitBook) {
 @Composable
 private fun Composer(book: PortraitBook, photo: PortraitSource) {
     val scope = rememberCoroutineScope()
-    var confirm by remember(photo, book.frame, book.day, book.sample, book.remaining) {
+    var confirm by remember(photo, book.frame, book.day, book.sample) {
         mutableStateOf(false)
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -266,18 +264,26 @@ private fun Composer(book: PortraitBook, photo: PortraitSource) {
             if (waiting != null) TextButton(onClick = { book.showTask(waiting) }, enabled = !book.busy) {
                 Text("先查看进行中的任务", color = Pine)
             } else if (book.canStart) {
-                Button(onClick = { confirm = true }, enabled = !book.busy && portraitDateValid(book.day),
+                Button(onClick = {
+                    if (book.sample) confirm = true
+                    else book.run(scope) {
+                        // Quota can change while the photo is being framed. Refresh without submitting.
+                        book.refresh()
+                        confirm = book.page == PortraitPage.Compose && book.canStart
+                    }
+                }, enabled = !book.busy && portraitDateValid(book.day),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Pine)) {
-                    Text(if (book.sample) "体验示例" else "生成立体回忆")
+                    Text(if (book.sample) "体验示例" else "生成立体人物形象")
                 }
             } else TextButton(enabled = !book.busy, onClick = { book.run(scope) { book.refresh() } }) {
-                Text("刷新生成权限", color = Pine)
+                Text(if (book.hunyuan) "刷新额度" else "重新连接", color = Pine)
             }
             if (confirm && book.canStart) {
-                GenerationConfirmation(book, bitmap, dismiss = { confirm = false }) { authorized ->
+                GenerationConfirmation(book, bitmap, dismiss = { confirm = false }) {
+                    if (!confirm || book.busy) return@GenerationConfirmation
                     confirm = false
-                    book.run(scope) { book.start(authorized) }
+                    book.run(scope) { book.start(authorized = book.hunyuan) }
                 }
             }
         }
@@ -286,12 +292,11 @@ private fun Composer(book: PortraitBook, photo: PortraitSource) {
 
 @Composable
 private fun GenerationConfirmation(
-    book: PortraitBook, bitmap: Bitmap, dismiss: () -> Unit, submit: (Boolean) -> Unit
+    book: PortraitBook, bitmap: Bitmap, dismiss: () -> Unit, submit: () -> Unit
 ) {
-    var authorized by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = dismiss,
-        title = { Text(if (book.sample) "用这幅构图作示例封面？" else "发送这幅构图生成模型？") },
+        title = { Text(if (book.sample) "用这幅构图作示例封面？" else "生成立体人物形象？", fontSize = 20.sp) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -301,24 +306,16 @@ private fun GenerationConfirmation(
                 if (book.sample) {
                     Text("只在示例花园中预览固定陶俑，不会根据照片生成人物。", color = Quiet)
                 } else {
-                    Text("梅间只将上方框选的照片发送给腾讯云混元 Hy3D 3.6 Flash。AI 会推测看不到的部分，面容也可能与本人有差异。")
-                    Text("每次预计 25 积分，优先使用免费额度。若已开启后付费，超额约 3 元一次，以腾讯云账单为准。",
+                    Text("本次生成会消耗 1 次共享额度。",
                         color = Pine, fontWeight = FontWeight.Medium)
-                    Text("提交后，取消或删除无法撤回已发送的照片或已产生的费用。数据保留按腾讯云规则处理。",
-                        color = Quiet, fontSize = 13.sp, lineHeight = 20.sp)
-                    Row(Modifier.fillMaxWidth().toggleable(value = authorized, role = Role.Checkbox,
-                        onValueChange = { authorized = it }).padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = authorized, onCheckedChange = null,
-                            colors = CheckboxDefaults.colors(checkedColor = Pine))
-                        Text("我有权使用这张照片，同意本次发送和可能的费用。", Modifier.padding(start = 10.dp))
-                    }
+                    Text("确认即表示你有权使用这张照片，并同意将框选区域发给腾讯云混元。",
+                        color = Quiet, fontSize = 14.sp, lineHeight = 21.sp)
                 }
             }
         },
         confirmButton = {
-            TextButton(enabled = !book.busy && (book.sample || authorized),
-                onClick = { submit(authorized) }) { Text(if (book.sample) "准备示例" else "确认并生成") }
+            TextButton(enabled = !book.busy && book.canStart,
+                onClick = submit) { Text(if (book.sample) "准备示例" else "确认并生成", color = Pine) }
         },
         dismissButton = { TextButton(onClick = dismiss) { Text("再调整") } }
     )
@@ -326,14 +323,16 @@ private fun GenerationConfirmation(
 
 @Composable
 internal fun PortraitAvailability(book: PortraitBook, composing: Boolean = false) {
-    PortraitNote(when {
-        book.sample && composing -> "示例花园只演示操作。构图用作本次封面，三维小陶俑与照片无关，不会调用 AI 或扣费。"
-        book.sample -> "这里只保存示例花园的体验记录，退出示例账号后无法找回。原帖照片不会交给第三方。"
-        !book.hunyuan -> "三维生成暂未开通或当前账号未获授权。可预览构图、查看已有档案，照片不会外发。开通后请刷新。"
-        book.remaining == 0 -> "梅间的生成次数已用完。仍可查看已有档案，保存已生成的预览。"
-        else -> "本服务还可提交 ${book.remaining} 次。腾讯云积分请在控制台查看。" +
-            if (composing) "下一步先核对构图和费用，确认后才会发送照片。" else "回看已保存的模型不消耗次数。"
-    })
+    val message = when {
+        book.sample && composing -> "这张照片只用作封面。示例展示固定小陶俑，不消耗额度。"
+        book.sample -> "示例花园只展示小陶俑。退出后无法找回这里的记录。"
+        book.entries.any { it.waiting } -> "有一份立体回忆正在制作，完成后可以继续生成。"
+        !book.hunyuan -> "生成服务暂时不可用。你仍然可以预览构图、回看已保存的形象。"
+        book.remaining == 0 -> "当前没有可用的共享额度。稍后可以刷新，已保存的形象仍能回看。"
+        composing -> return
+        else -> "共享额度还剩 ${book.remaining} 次。回看已保存的形象不消耗额度。"
+    }
+    PortraitNote(message)
 }
 
 @Composable

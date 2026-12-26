@@ -40,7 +40,7 @@ internal fun PortraitFrame(
                 val height = h * if (solo) .90f else .745f
                 Box(Modifier.weight(1f).height(height), contentAlignment = Alignment.BottomCenter) {
                     if (empty && second) {
-                        FilledTonalButton(add, Modifier.align(Alignment.Center)) { Text("添加一个你") }
+                        FilledTonalButton(add, Modifier.align(Alignment.Center)) { Text("添加对象") }
                     } else {
                         CharacterArt(look, Modifier.fillMaxSize()
                             .semantics { contentDescription = if (solo) "查看我的自述" else "查看${who}的画像" }

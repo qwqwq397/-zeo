@@ -1,4 +1,4 @@
-"""短时分享已校验的安卓内测包。仅依赖 Mac 自带工具和 Command Line Tools。"""
+"""短时分享已校验的安卓安装包。仅依赖 Mac 自带工具和 Command Line Tools。"""
 import argparse
 import hashlib
 import ipaddress
@@ -11,8 +11,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 DELIVERY = Path(__file__).resolve().parents[1] / "交付"
-APK = DELIVERY / "梅间-1.2.0.apk"
-NAME = "meijian-1.2.0.apk"
+APK = DELIVERY / "梅间-1.3.0.apk"
+NAME = "meijian-1.3.0.apk"
 TTL = 30 * 60
 PRIVATE = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
 
@@ -20,12 +20,12 @@ PRIVATE = tuple(map(ipaddress.ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.1
 def checked_apk(path):
     checksum = Path(str(path) + ".sha256")
     if not path.is_file() or not checksum.is_file():
-        raise ValueError("交付目录中缺少内测 APK 或对应的 .apk.sha256 校验文件。")
+        raise ValueError("交付目录中缺少APK 或对应的 .apk.sha256 校验文件。")
     match = re.match(r"([0-9a-fA-F]{64})(?:\s|$)", checksum.read_text("utf-8"))
     # Use the exact bytes that passed digest verification, even if the build is replaced.
     data = path.read_bytes()
     if not data or not match or hashlib.sha256(data).hexdigest() != match[1].lower():
-        raise ValueError("内测包 SHA-256 校验失败，已停止分享。")
+        raise ValueError("安装包 SHA-256 校验失败，已停止分享。")
     return data
 
 
@@ -161,7 +161,7 @@ def run(no_open):
     wifi = wifi_address(device)
     with Share(wifi, apk) as server, tempfile.TemporaryDirectory(prefix="扫码-", dir=DELIVERY) as temp:
         png = Path(temp) / "梅间安装.png"
-        print("内测包校验通过，正在本机生成二维码…", flush=True)
+        print("安装包校验通过，正在本机生成二维码…", flush=True)
         make_qr(server.url, png)
         server.start_timer()
         print(f"下载链接  {server.url}\n二维码  {png}", flush=True)

@@ -14,8 +14,8 @@ android {
         applicationId = "com.example.iloveyou.meijian"
         minSdk = 24
         targetSdk = 37
-        versionCode = 13
-        versionName = "1.2.0"
+        versionCode = 15
+        versionName = "1.3.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -25,8 +25,9 @@ android {
         debug {
             // Isolated instrumentation must never reuse the developer's session or database.
             if (isolated) applicationIdSuffix = ".isolated"
+            val host = if (isolated && providers.gradleProperty("adbReverse").orNull == "true") "127.0.0.1" else "10.0.2.2"
             val port = if (isolated) 18766 else 8765
-            buildConfigField("String", "API_BASE", "\"http://10.0.2.2:$port\"")
+            buildConfigField("String", "API_BASE", "\"http://$host:$port\"")
         }
         create("pai") {
             initWith(getByName("debug"))

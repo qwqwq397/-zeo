@@ -129,7 +129,7 @@ internal fun PlumStudio(
                 when {
                     !foreground -> Unit
                     progress != null -> PlumWaiting(progress, session::backToPicks)
-                    session.unavailable -> TextButton(close) { Text("返回日常点滴") }
+                    session.unavailable -> TextButton(close) { Text("返回点滴") }
                     session.blocked -> TextButton({ session.verify() }) { Text("重新核对预览权限") }
                     film == null -> PlumSelection(session, notes)
                     session.expanded -> PlumMovie(session, film, Modifier.fillMaxSize().padding(horizontal = 6.dp))

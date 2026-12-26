@@ -155,7 +155,7 @@ fun ProfilePage(model: SessionViewModel, name: String, id: Long, ideal: Boolean,
                 TextButton({ error = ""; attempt++ }) { Text(error) }
                 // Existing servers can still display the original biography and text tags.
                 if (id > 0) ProfileNotes(model, name, id, ideal, profile, null)
-                if (id < 0) Button(add) { Text("添加一个你") }
+                if (id < 0) Button(add) { Text("添加对象") }
             } else CircularProgressIndicator(Modifier.padding(48.dp))
             if (solo) Box(Modifier.onGloballyPositioned { notesTop = it.positionInParent().y.toInt() }) {
                 ProfileNotes(model, name, id, false, profile, mine.avatar)

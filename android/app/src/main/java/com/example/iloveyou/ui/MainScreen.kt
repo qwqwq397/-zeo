@@ -41,7 +41,8 @@ fun MainScreen(model: SessionViewModel) {
     var info by rememberSaveable { mutableStateOf<Int?>(null) }
     var guide by rememberSaveable { mutableStateOf(false) }
     var choose by remember { mutableStateOf(false) }
-    var adding by remember { mutableStateOf(false) }
+    var adding by rememberSaveable { mutableStateOf(false) }
+    var creatingForPair by rememberSaveable { mutableStateOf(false) }
     var linking by rememberSaveable { mutableStateOf(false) }
     var highlight by rememberSaveable { mutableStateOf<Long?>(null) }
     var discussion by rememberSaveable { mutableStateOf<String?>(null) }
@@ -57,11 +58,14 @@ fun MainScreen(model: SessionViewModel) {
     val close: () -> Unit = { scope.launch { drawer.close() } }
     fun connect() {
         close()
-        if (person == null) adding = true else linking = true
+        if (person == null) {
+            creatingForPair = true
+            adding = true
+        } else linking = true
     }
     LaunchedEffect(model.gardenError) {
         if (model.gardenError != null && model.garden != null) {
-            if (snackbar.showSnackbar("更新失败", "重试") == SnackbarResult.ActionPerformed) model.refresh()
+            if (snackbar.showSnackbar("暂时无法刷新，先看看已加载的内容", "重试") == SnackbarResult.ActionPerformed) model.refresh()
         }
     }
     ModalNavigationDrawer(drawerState = drawer,
@@ -74,7 +78,7 @@ fun MainScreen(model: SessionViewModel) {
             topBar = {
                 TopLine(model, open = { scope.launch { drawer.open() } }, choose = { choose = true })
             },
-            bottomBar = { BottomBar(model.tab) {
+            bottomBar = { BottomBar(model.tab, model.reduceMotion) {
                 if (it == MainTab.Plant) model.refresh()
                 model.tab = it
             } }) { insets ->
@@ -147,10 +151,16 @@ fun MainScreen(model: SessionViewModel) {
         PaperBars()
         WelcomeGuide(replay = true, reduceMotion = model.reduceMotion) { guide = false }
     }
-    if (choose) GardenSheet("切换「你」", { choose = false }) {
+    if (choose) GardenSheet("切换对象", { choose = false }) {
         RelationshipOptions(model, { choose = false }, { choose = false; adding = true })
     }
-    if (adding) AddPerson(model, { adding = false }, {})
+    if (adding) {
+        val resumePair = creatingForPair
+        AddPerson(model, close = {
+            adding = false
+            creatingForPair = false
+        }, done = { if (resumePair) linking = true }, forPair = resumePair)
+    }
     if (linking && person != null) LinkWindow(model.gardenApi, person) {
         linking = false
         model.refresh()
@@ -167,9 +177,9 @@ private fun FirstTree(add: () -> Unit) {
         Image(painterResource(R.drawable.buddy), null, Modifier.size(108.dp))
         Text("为谁种下第一株梅？", fontFamily = BrushFont, fontSize = 28.sp,
             lineHeight = 36.sp, textAlign = TextAlign.Center)
-        Text("可以是一个在意的人，也可以是理想中的自己。取个名字就能开始，对方不会收到通知。",
+        Text("写下一个昵称，为在意的人或理想中的自己种一株梅。只有你发出共养邀请，对方才有机会加入。",
             Modifier.widthIn(max = 310.dp), color = Quiet, textAlign = TextAlign.Center)
-        Button(add, Modifier.heightIn(min = 48.dp)) { Text("添加一个你") }
+        Button(add, Modifier.heightIn(min = 48.dp)) { Text("添加对象") }
     }
 }
 
@@ -187,17 +197,18 @@ private fun TopLine(model: SessionViewModel, open: () -> Unit, choose: () -> Uni
         verticalAlignment = Alignment.CenterVertically) {
         IconButton(open) { Icon(Icons.Outlined.Menu, "打开菜单", tint = Ink) }
         if (tab == MainTab.You) {
-            Text("梅", Modifier.background(Rose, androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
+            Text("合", Modifier.background(Rose, androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
                 .padding(horizontal = 5.dp, vertical = 2.dp), fontFamily = BrushFont, color = Milk, fontSize = 17.sp)
             Spacer(Modifier.width(7.dp))
         }
-        Text(title, fontFamily = BrushFont, fontSize = 26.sp, color = Ink)
-        Spacer(Modifier.weight(1f))
-        Row(Modifier.widthIn(max = 154.dp).clip(CircleShape).background(Blush).clickable { choose() }
+        Text(title, fontFamily = BrushFont, fontSize = 26.sp, color = Ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Row(Modifier.widthIn(max = 144.dp).heightIn(min = 48.dp)
+            .clip(CircleShape).clickable(role = androidx.compose.ui.semantics.Role.Button, onClickLabel = "切换对象") { choose() }
+            .padding(vertical = 6.dp).clip(CircleShape).background(Blush)
             .padding(horizontal = 10.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Outlined.FavoriteBorder, null, Modifier.size(15.dp), tint = Rose)
+            Icon(if (model.selected == null) Icons.Outlined.Add else Icons.Outlined.PersonOutline, null, Modifier.size(17.dp), tint = Rose)
             Spacer(Modifier.width(6.dp))
-            Text(model.selected?.name ?: "切换你", Modifier.weight(1f, fill = false), color = Rose,
+            Text(model.selected?.name ?: "切换对象", Modifier.weight(1f, fill = false), color = Rose,
                 fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Icon(Icons.Outlined.ExpandMore, "切换关系", Modifier.size(17.dp), tint = Rose)
         }

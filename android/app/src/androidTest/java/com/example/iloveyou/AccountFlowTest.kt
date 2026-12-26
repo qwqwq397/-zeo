@@ -55,7 +55,7 @@ class AccountFlowTest {
 
     private fun tap(text: String) {
         await(text)
-        val action = if (text == "我") isSelectable() else hasClickAction()
+        val action = if (text in listOf("我的", "同框", "点滴", "梅团", "梅园")) isSelectable() else hasClickAction()
         ui.onNode(hasText(text) and action).performClick()
         ui.waitForIdle()
     }
@@ -103,7 +103,7 @@ class AccountFlowTest {
         await("我爱你")
         marker("welcome")
         ui.onNodeWithText("进入体验").assertDoesNotExist()
-        ui.onNodeWithText("植物").assertDoesNotExist()
+        ui.onNodeWithText("梅园").assertDoesNotExist()
         tap("登录")
         Espresso.pressBack()
         form("小雨", true)
@@ -115,16 +115,16 @@ class AccountFlowTest {
         Espresso.closeSoftKeyboard()
         Thread.sleep(500)
         ui.onNodeWithTag("submit").performScrollTo().performTouchInput { doubleClick() }
-        selected("我")
+        selected("我的")
         marker("registered")
         rotate(true)
-        selected("我")
-        for (label in listOf("你", "智能体", "日常点滴", "植物")) {
+        selected("我的")
+        for (label in listOf("同框", "梅团", "点滴", "梅园")) {
             tap(label)
             selected(label)
         }
         rotate(false)
-        selected("植物")
+        selected("梅园")
         marker("rotated")
     }
 
@@ -143,14 +143,14 @@ class AccountFlowTest {
         await("无法连接服务，请检查网络后重试")
         service(true)
         submit()
-        selected("我")
+        selected("我的")
         marker("retried")
     }
 
     private fun openMenu() {
         ui.onNodeWithContentDescription("打开菜单").performClick()
         ui.waitForIdle()
-        await("切换「你」")
+        await("切换对象")
     }
 
     private fun back() {
@@ -161,8 +161,8 @@ class AccountFlowTest {
     @Test fun drawerAndAccounts() {
         form("小雨")
         submit()
-        selected("我")
-        for (page in listOf("我", "你", "智能体", "日常点滴", "植物")) {
+        selected("我的")
+        for (page in listOf("我的", "同框", "梅团", "点滴", "梅园")) {
             tap(page)
             openMenu()
             await("已登录 · 小雨")
@@ -171,18 +171,18 @@ class AccountFlowTest {
         }
         marker("menus")
         openMenu()
-        tap("切换「你」")
+        tap("切换对象")
         selected("小林")
         marker("drawer")
         tap("理想中的自己")
-        selected("植物")
+        selected("梅园")
         await("理想中的自己")
         marker("plant")
-        tap("你")
+        tap("同框")
         readYou("未来的我会过着怎样的生活？")
         openMenu()
         await("已登录 · 小雨")
-        for (page in listOf("设置", "帮助文档", "教程")) {
+        for (page in listOf("设置", "使用帮助", "新手指南")) {
             tap(page)
             await("关闭")
             back()
@@ -204,23 +204,23 @@ class AccountFlowTest {
         await("注册")
         form("小月", true)
         submit()
-        selected("我")
+        selected("我的")
         await("小月")
-        tap("你")
+        tap("同框")
         readYou("你眼中的小林是个怎样的人？")
         openMenu()
         await("已登录 · 小月")
-        tap("切换「你」")
+        tap("切换对象")
         selected("小林")
         marker("secondAccount")
         service(false)
         tap("退出登录")
         tap("确认退出")
-        await("已在本机退出，未能确认服务端会话是否已撤销。")
+        await("已在这台设备退出。网络未连接，服务器上的登录状态可能会保留到过期。")
         service(true)
         form("小月")
         submit()
-        selected("我")
+        selected("我的")
         await("小月")
         marker("relogin")
     }
@@ -228,7 +228,7 @@ class AccountFlowTest {
     @Test fun changeAccountWithoutRestart() {
         form("小雨")
         submit()
-        selected("我")
+        selected("我的")
         openMenu()
         ui.onRoot().performTouchInput { click(percentOffset(.94f, .5f)) }
         ui.waitForIdle()
@@ -240,11 +240,11 @@ class AccountFlowTest {
         ui.waitForIdle()
         ui.onNodeWithText("退出登录").assertIsNotDisplayed()
         marker("scrimAndSwipe")
-        tap("植物")
+        tap("梅园")
         openMenu()
-        tap("切换「你」")
+        tap("切换对象")
         tap("理想中的自己")
-        selected("植物")
+        selected("梅园")
         openMenu()
         tap("退出登录")
         tap("确认退出")
@@ -253,9 +253,9 @@ class AccountFlowTest {
         }
         form("小月")
         submit()
-        selected("我")
+        selected("我的")
         await("小月")
-        tap("你")
+        tap("同框")
         readYou("你眼中的小林是个怎样的人？")
         ui.onNodeWithText("已登录 · 小雨").assertDoesNotExist()
         marker("sameProcess")
@@ -263,27 +263,27 @@ class AccountFlowTest {
         Thread.sleep(500)
         rotate(true)
         await("登录已失效，请重新登录")
-        ui.onNodeWithText("植物").assertDoesNotExist()
+        ui.onNodeWithText("梅园").assertDoesNotExist()
         marker("expired")
     }
 
     private fun visit() {
         tap("登录")
         tap("参观示例花园")
-        selected("植物")
+        selected("梅园")
         await("满庭芳")
     }
 
     private fun switchTo(name: String) {
         ui.onNodeWithContentDescription("切换关系").performClick()
-        await("切换「你」")
+        await("切换对象")
         tap(name)
         ui.waitForIdle()
     }
 
     @Test fun portraitAndChatSurviveSwitch() {
         visit()
-        tap("我")
+        tap("我的")
         tap(" 编辑画像")
         val label = "擅长发现细节"
         ui.onAllNodes(hasSetTextAction())[2].performScrollTo().performTextReplacement(label)
@@ -293,7 +293,7 @@ class AccountFlowTest {
         ui.onNodeWithText("保存画像").performScrollTo().performClick()
         ui.waitUntil(12000) { ui.onAllNodes(hasText(label) and !hasSetTextAction()).fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText(label).performScrollTo().assertIsDisplayed()
-        tap("智能体")
+        tap("梅团")
         val message = "一起走了很远的路，我很开心。"
         ui.onNode(hasSetTextAction()).performTextReplacement(message)
         Espresso.closeSoftKeyboard()
@@ -303,11 +303,11 @@ class AccountFlowTest {
         }
         switchTo("理想中的自己")
         await(message)
-        tap("你")
+        tap("同框")
         await("未来的我")
-        tap("我")
+        tap("我的")
         ui.onNodeWithText(label).performScrollTo().assertIsDisplayed()
-        tap("日常点滴")
+        tap("点滴")
         await("今天用十分钟写下自己的优点。原来承认自己做得好，也需要一点勇气。")
         marker("account-and-subject-split")
     }
@@ -329,11 +329,11 @@ class AccountFlowTest {
         ui.onNodeWithTag("momentPublish").performClick()
         ui.waitUntil(8000) { ui.onAllNodesWithTag("momentPublish").fetchSemanticsNodes().isEmpty() }
         await("补写和解")
-        tap("植物")
+        tap("梅园")
         await("2 苔")
         tap("浇水")
         await("已浇水")
-        tap("日常点滴")
+        tap("点滴")
         await("补写和解")
         ui.onAllNodesWithText("补写和解")[0].performClick()
         await("后来，发生了什么？")
@@ -342,7 +342,7 @@ class AccountFlowTest {
         Espresso.closeSoftKeyboard()
         tap("保存和解")
         await(repair)
-        tap("植物")
+        tap("梅园")
         await("1 苔")
         await("已浇水")
         marker("repair-recalculated")
@@ -363,6 +363,35 @@ class AccountFlowTest {
         } finally { conn.disconnect() }
     }
 
+    @Test fun inviteAndRevoke() {
+        visit()
+        tap("共养")
+        tap("生成邀请码")
+        await("撤回邀请")
+        val ticket = hasContentDescription("邀请码 ", substring = true)
+        val original = ui.onNode(ticket).fetchSemanticsNode().config[
+            androidx.compose.ui.semantics.SemanticsProperties.ContentDescription
+        ].single()
+        check(original.count { it.isDigit() } == 8)
+        rotate(true)
+        ui.waitUntil(10000) { ui.onAllNodesWithContentDescription(original).fetchSemanticsNodes().isNotEmpty() }
+        rotate(false)
+        ui.onNodeWithText("撤回邀请").performScrollTo().performClick()
+        tap("取消")
+        ui.onNodeWithText("撤回邀请").performScrollTo().performClick()
+        tap("确认撤回")
+        await("生成邀请码")
+        ui.onNode(ticket).assertDoesNotExist()
+        tap("输入邀请码")
+        ui.onNode(hasSetTextAction()).performTextReplacement("123")
+        ui.onNodeWithText("加入共养").assertIsNotEnabled()
+        ui.onNode(hasSetTextAction()).performTextReplacement("0000 0000")
+        Espresso.closeSoftKeyboard()
+        ui.onNodeWithText("加入共养").performScrollTo().performClick()
+        tap("确认加入")
+        await("邀请码无效或已过期，请让对方重新生成。")
+    }
+
     @Test fun coTendWithAnotherUser() {
         val token = api("auth/register", body = JSONObject().put("username", "一枝梅").put("password", "1"))
             .getString("token")
@@ -371,9 +400,11 @@ class AccountFlowTest {
         visit()
         tap("共养")
         await("生成邀请码")
+        tap("输入邀请码")
         ui.onNode(hasSetTextAction()).performScrollTo().performTextReplacement(code)
         Espresso.closeSoftKeyboard()
         ui.onNodeWithText("加入共养").performScrollTo().performClick()
+        tap("确认加入")
         await("与 一枝梅 共养")
         val pair = api("link/$rid", token).getLong("pair_id")
         val message = "花开了，我们去看吧"

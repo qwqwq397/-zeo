@@ -1,4 +1,4 @@
-"""Single-owner TokenHub queue, run separately from uvicorn. Never replay a POST."""
+"""One serial TokenHub worker. Resolve the owner per job. Never replay a POST."""
 
 import fcntl
 import logging
@@ -7,6 +7,7 @@ import shutil
 import signal
 from collections.abc import Callable
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 from threading import Event
 from time import monotonic
@@ -15,18 +16,19 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.database import Relationship, begin_change, engine, utc_now
+from app.environment import BETA
 from app.modules.portraits import tencent
 from app.modules.portraits.archive import (
-    CONSENT, MAX_GLB, QUEUE_TTL, REMOTE_TTL, ROOT, Generator, SampleGarden,
-    Take, forget, path_for, source, unlink_files, used_attempts,
+    CONSENT, MAX_ACTIVE, MAX_GLB, QUEUE_TTL, REMOTE_TTL, ROOT, Generator, SampleGarden,
+    SharedGenerator, Take, forget, path_for, source, unlink_files, used_attempts,
 )
 from app.modules.portraits.glb import check_model
 from app.modules.portraits.worker import crop, jpeg, stage
 
 LOG = logging.getLogger(__name__)
 ACTIVE = ("queued", "processing")
-UNKNOWN = "未收到腾讯云受理凭据，可能已扣费。已停止提交，请先核对用量"
-TIMEOUT = "未能及时取回模型，腾讯云可能已扣费，请先核对用量"
+UNKNOWN = "暂时无法确认提交结果，已停止重试，请勿重复生成"
+TIMEOUT = "未能及时取回立体形象，本次可能已消耗额度"
 MODELS = ROOT / "models"
 
 
@@ -126,8 +128,16 @@ def _submit(uid: int, key: str, limit: int, secret: str, stop: Event) -> None:
         take, _ = current
         if take.state != "queued" or take.cloud.submitted_at:
             return
+        # This job already holds a reservation. Check the actual ledger, not
+        # remaining(), which also subtracts reservations (including this one).
+        if BETA:
+            pool = db.get(SharedGenerator, 1)
+            if not pool or not pool.available(utc_now()):
+                _fail(take, "免费生成额度已不可用，照片未发出")
+                return
+            limit = min(limit, pool.max_attempts)
         if used_attempts(db) >= limit:
-            _fail(take, "本服务已到生成次数上限，照片未发出")
+            _fail(take, "生成额度已用完，照片未发出")
             return
         take.state = "processing"
         take.cloud.phase, take.cloud.submitted_at = "submitting", utc_now()
@@ -155,13 +165,24 @@ def _poll(uid: int, key: str, remote: str, secret: str) -> bool:
     return True
 
 
-def step(uid: int, limit: int, secret: str, stop: Event) -> int:
-    """Return a suggested delay. Recover by querying an existing ID only."""
+def step(allowed_uid: int | None, limit: int, secret: str, stop: Event,
+         poll_after: dict[str, float]) -> int:
+    """Wait per job, not per worker. A restart may re-query, never resubmit."""
     with Session(engine) as db:
-        key = db.scalar(select(Take.id).where(Take.sample.is_(False), Take.state.in_(ACTIVE))
-                        .order_by(Take.created_at).limit(1))
-    if not key:
+        jobs = db.execute(select(Take.id, Relationship.owner_id)
+                          .join(Relationship, Relationship.id == Take.relationship_id)
+                          .where(Take.sample.is_(False), Take.state.in_(ACTIVE))
+                          .order_by(Take.created_at, Take.id).limit(MAX_ACTIVE)).all()
+    now = monotonic()
+    for old in poll_after.keys() - {row[0] for row in jobs}:
+        del poll_after[old]
+    job = next((row for row in jobs if poll_after.get(row[0], 0) <= now), None)
+    if not job:
         return 1
+    key, owner = job
+    # _current rechecks relationship, source ownership, consent and sample
+    # exclusion on each boundary. A local worker may only use its named account.
+    uid = owner if allowed_uid is None else allowed_uid
     with writing() as db:
         current = _current(db, uid, key)
         if not current:
@@ -174,15 +195,23 @@ def step(uid: int, limit: int, secret: str, stop: Event) -> int:
     try:
         if not remote:
             _submit(uid, key, limit, secret, stop)
-            return 3
+            poll_after[key] = monotonic() + 3
+            return 1
         if _poll(uid, key, remote, secret):
             return 1
         # Avoid hammering the query endpoint for a long-running job.
-        return 5 if sent and (utc_now() - sent).total_seconds() < 180 else 30
+        delay = 5 if sent and (utc_now() - sent).total_seconds() < 180 else 30
+        poll_after[key] = monotonic() + delay
+        return 1
     except tencent.ProviderError as exc:
         if remote and exc.retryable:
-            return 20
+            poll_after[key] = monotonic() + 20
+            return 1
         with writing() as db:
+            if BETA and isinstance(exc, tencent.QuotaExhausted):
+                pool = db.get(SharedGenerator, 1)
+                if pool:
+                    pool.exhausted = True
             current = _current(db, uid, key)
             if current:
                 _fail(current[0], exc.message, exc.uncertain)
@@ -197,8 +226,11 @@ def step(uid: int, limit: int, secret: str, stop: Event) -> int:
     return 1
 
 
-def run(uid: int, limit: int, secret: str, active: Callable[[], bool]):
+def run(uid: int | None, limit: int, secret: str, active: Callable[[], bool],
+        *, free_until: datetime | None = None):
     """The API advertises availability only while this worker has a live lease."""
+    if BETA != (uid is None) or BETA != (free_until is not None):
+        raise ValueError("Invalid portrait worker scope")
     stop = Event()
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, lambda *_: stop.set())
@@ -209,17 +241,30 @@ def run(uid: int, limit: int, secret: str, active: Callable[[], bool]):
         except BlockingIOError:
             raise SystemExit("当前数据库已有三维生成进程，请先关闭它") from None
         beat = 0.0
+        poll_after: dict[str, float] = {}
         try:
             while not stop.is_set() and active():
                 if monotonic() >= beat:
                     with writing() as db:
-                        db.merge(Generator(id=1, user_id=uid, max_attempts=limit, heartbeat=utc_now()))
+                        if BETA:
+                            pool = db.get(SharedGenerator, 1)
+                            if not pool:
+                                pool = SharedGenerator(id=1)
+                                db.add(pool)
+                            if pool.expires_at != free_until:
+                                pool.exhausted = False
+                            pool.expires_at, pool.max_attempts = free_until, limit
+                            pool.heartbeat = utc_now()
+                        else:
+                            db.merge(Generator(id=1, user_id=uid, max_attempts=limit, heartbeat=utc_now()))
                     if not beat:
                         print("立体回忆已就绪。请在梅间重新打开「日常点滴 → 立体」。关闭本进程可暂停生成。", flush=True)
                     beat = monotonic() + 15
-                stop.wait(step(uid, limit, secret, stop))
+                stop.wait(step(uid, limit, secret, stop, poll_after))
         finally:
             with writing() as db:
-                lease = db.get(Generator, 1)
-                if lease:
+                lease = db.get(SharedGenerator if BETA else Generator, 1)
+                if isinstance(lease, SharedGenerator):
+                    lease.heartbeat = None  # Keep a provider refusal across restarts.
+                elif lease:
                     db.delete(lease)

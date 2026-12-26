@@ -50,7 +50,7 @@ fun AgentScreen(model: SessionViewModel) {
                         Text(when (model.provider) {
                             "DeepSeek" -> "DeepSeek · 在线对话"
                             "本机 Qwen" -> "Qwen 3 · 本机对话"
-                            else -> if (BuildConfig.BUILD_TYPE == "beta") "内置规则 · 需联网" else "本地陪伴 · 离线回应"
+                            else -> if (BuildConfig.BUILD_TYPE == "beta") "预设回应 · 需联网" else "本地陪伴 · 离线回应"
                         }, color = Pine,
                             fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
@@ -85,8 +85,8 @@ fun AgentScreen(model: SessionViewModel) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(when {
                 model.provider == "DeepSeek" -> "发送内容和最近对话将交给 DeepSeek"
-                BuildConfig.BUILD_TYPE == "beta" -> "对话保存在测试服务器，可随时清空"
-                else -> "切换「你」后也可以继续这段对话"
+                BuildConfig.BUILD_TYPE == "beta" -> "对话保存在服务器上，只有你能在这里查看和清空。"
+                else -> "切换对象后也可以继续这段对话"
             },
                 Modifier.weight(1f), fontSize = 12.sp, color = Quiet)
             if (items.isNotEmpty()) IconButton({ confirm = true }, enabled = !model.sending) {
@@ -96,7 +96,7 @@ fun AgentScreen(model: SessionViewModel) {
         SendBar(model.chatDraft, { model.chatDraft = it }, "告诉梅团…", !model.sending) { model.chat("send") }
     }
     if (confirm) AlertDialog(onDismissRequest = { confirm = false },
-        title = { Text("清空和梅团的对话？") }, text = { Text("这个账号的全部助手消息都会删除。") },
+        title = { Text("清空和梅团的对话？") }, text = { Text("这个账号和梅团的所有对话都会删除，清空后无法恢复。") },
         dismissButton = { TextButton({ confirm = false }) { Text("取消") } },
         confirmButton = { Button({ model.chat("clear"); confirm = false }) { Text("清空") } })
 }

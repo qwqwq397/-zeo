@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import sys
 
-APK = Path(__file__).resolve().parents[1] / "交付" / "梅间-1.2.0.apk"
+APK = Path(__file__).resolve().parents[1] / "交付" / "梅间-1.3.0.apk"
 COMPONENT = "com.example.iloveyou.meijian.beta/com.example.iloveyou.MainActivity"
 
 
@@ -87,7 +87,7 @@ def choose_phone(adb):
 
 
 def main():
-    print("梅间 · 安卓内测版 1.2.0")
+    print("梅间 · Android 1.3.0")
     verify_package()
     adb = find_adb()
     device = (adb, "-s", choose_phone(adb))
@@ -105,7 +105,7 @@ def main():
     result = run(*device, "shell", "am", "start", "-W", "-n", COMPONENT, timeout=40)
     if "Status: ok" not in result or "Error:" in result:
         raise RuntimeError("未确认应用启动，请在手机桌面打开梅间。")
-    print("梅间已打开。可以拔下数据线，用手机联网测试。")
+    print("梅间已打开。可以拔下数据线，用手机打开梅间。")
 
 
 if __name__ == "__main__":

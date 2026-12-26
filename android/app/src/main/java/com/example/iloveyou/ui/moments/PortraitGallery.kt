@@ -51,13 +51,14 @@ internal fun PortraitTimeline(book: PortraitBook) {
                 verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Icon(Icons.Default.ViewInAr, null, tint = Pine, modifier = Modifier.size(40.dp))
                 Text("从一张照片开始", color = Ink, fontSize = 23.sp, fontWeight = FontWeight.SemiBold)
-                Text("在点滴中选照片，记下那一年。收藏后的回忆会按拍摄时间排在这里。",
+                Text(if (book.sample) "选一张照片当封面，转动小陶俑，体验立体回忆。"
+                    else "从点滴里选一张照片，生成可以转动的立体人物形象。保存后，就能按拍摄时间回看。",
                     color = Quiet, fontSize = 15.sp, lineHeight = 24.sp)
                 Button(onClick = { book.choose() }, enabled = !book.busy,
                     colors = ButtonDefaults.buttonColors(containerColor = Pine)) {
                     Text(when {
                         book.sample -> "选择照片体验"
-                        book.canStart -> "选照片制作"
+                        book.canStart -> "选照片"
                         else -> "预览照片构图"
                     })
                 }
@@ -84,7 +85,7 @@ internal fun PortraitTimeline(book: PortraitBook) {
     remove?.let { item ->
         AlertDialog(onDismissRequest = { remove = null }, title = { Text("删除这份立体回忆？") },
             text = { Text("将从梅间移除模型、封面和这张照片正在准备的预览。原帖和原照会保留。" +
-                if (item.sample) "" else "删除无法撤回已向腾讯云提交的照片或已产生的费用。") },
+                if (item.sample) "" else "删除不会退回已用额度，也无法撤回已发送的照片。") },
             confirmButton = { TextButton(onClick = {
                 remove = null
                 book.run(scope) { book.forget(item) }
@@ -160,8 +161,8 @@ internal fun PortraitTask(book: PortraitBook, item: PortraitTake, scope: Corouti
             item.waiting -> {
                 Text(item.progress, color = Pine, fontWeight = FontWeight.Medium)
                 LinearProgressIndicator(Modifier.fillMaxWidth(), color = Pine)
-                PortraitNote(if (item.phase == "uncertain") "请先核实腾讯云是否已受理，避免再次生成时重复扣费。"
-                    else "可以先回到日常点滴，再从这张照片或时间轴继续查看。")
+                PortraitNote(if (item.phase == "uncertain") "还在确认是否提交成功，请勿重复生成。"
+                    else "可以先回到「点滴」，再从这张照片或时间轴继续查看。")
             }
             item.state == "preview" -> {
                 PortraitCompare(book, item) { rendered = true }
@@ -182,7 +183,7 @@ internal fun PortraitTask(book: PortraitBook, item: PortraitTake, scope: Corouti
                 Text(item.progress, color = Rose, fontSize = 19.sp)
                 if (item.error.isNotBlank()) Text(item.error, color = Quiet)
                 if (!item.sample && item.phase == "uncertain") {
-                    PortraitNote("腾讯云可能已经扣费。请先核实任务记录，重新生成会再次提交。")
+                    PortraitNote("这次提交可能已消耗额度，请先联系管理员核对，避免重复生成。")
                 } else if (!book.canStart) PortraitAvailability(book)
                 else if (item.error.isBlank()) Text("可以回到照片重新选择构图。", color = Quiet)
             }
@@ -202,7 +203,7 @@ internal fun PortraitTask(book: PortraitBook, item: PortraitTake, scope: Corouti
             title = { Text(if (save) "替换这一天的收藏？" else "放弃本次制作？") },
             text = { Text(if (save) "原模型和封面会被替换，点滴中的照片会保留。"
                 else "梅间会清除本次预览，原帖和之前已保存的档案不受影响。" +
-                    if (item.sample) "" else "无法撤回已提交给腾讯云的照片或已产生的费用。") },
+                    if (item.sample) "" else "已发送的照片无法撤回，已用额度不会退回。") },
             confirmButton = { TextButton(onClick = {
                 decision = ""
                 book.run(scope) {
@@ -219,13 +220,13 @@ private fun PortraitCompare(book: PortraitBook, item: PortraitTake, onRendered: 
     val area = Modifier.fillMaxWidth().height(340.dp).clip(RoundedCornerShape(18.dp)).background(Ink)
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(9.dp)) {
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            CategoryChip(if (item.sample) "示例模型" else "AI 生成", view == 0) { view = 0 }
+            CategoryChip(if (item.sample) "示例模型" else "立体形象", view == 0) { view = 0 }
             CategoryChip("选中构图", view == 1) { view = 1 }
             CategoryChip("当日照片", view == 2) { view = 2 }
         }
         if (view == 0) {
-            Text(if (item.sample) "示例小陶俑 · 与所选照片无关" else "AI 生成 · 未拍摄的部分由模型推测",
-                color = Rose, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+            Text(if (item.sample) "示例小陶俑 · 与所选照片无关" else "照片中看不到的部分由系统补全，可能与本人有差异。",
+                color = Quiet, fontSize = 14.sp, lineHeight = 21.sp)
             PortraitModel(book, item, onRendered)
         } else PortraitPhoto(book, item.media, 1600, area) { photo ->
             if (view == 1) PortraitCropPreview(photo, item.frame, area)
@@ -251,7 +252,7 @@ private fun PortraitModel(book: PortraitBook, item: PortraitTake, onRendered: ()
     val area = Modifier.fillMaxWidth().height(340.dp)
     if (model != null) Box(area) {
         PortraitViewer(model, area, onRendered)
-        Text(if (item.sample) "示例模型" else "AI 生成",
+        Text(if (item.sample) "示例模型" else "照片建模",
             Modifier.padding(10.dp).clip(RoundedCornerShape(20.dp)).background(Ink.copy(alpha = .76f))
                 .padding(horizontal = 10.dp, vertical = 4.dp), color = Paper, fontSize = 12.sp)
     }

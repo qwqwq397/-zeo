@@ -146,7 +146,7 @@ internal fun ColumnScope.PlumSelection(session: PlumSession, notes: List<JSONObj
                 }
                 if (choices.isEmpty() && !loading && next == null && failure == null) item {
                     Text(if (notes.none { it.optString("media_type") != "video" })
-                        "还没有可以选的回忆。先在日常点滴发一张照片或写一段话。"
+                        "还没有可以选的回忆。先去「点滴」发一张照片或写一段话。"
                         else "这次没有找到图文点滴，试试换一个筛选条件。", color = Quiet, fontSize = 14.sp)
                 }
             }

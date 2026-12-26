@@ -5,11 +5,12 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.*
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -20,6 +21,11 @@ import androidx.compose.ui.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.*
 import androidx.compose.ui.text.font.FontWeight
@@ -34,53 +40,72 @@ import com.example.iloveyou.viewmodel.*
 
 @Composable
 fun LoginScreen(page: Entry, model: SessionViewModel) {
-    val form = page != Entry.Welcome
-    val motion = !model.reduceMotion
-    val reveal = remember { Animatable(if (form || !motion) 1f else 0f) }
-    LaunchedEffect(Unit) {
-        if (reveal.value < 1f) reveal.animateTo(1f, tween(540))
-    }
+    val checking = model.verifying && model.account == null
+    val form = page != Entry.Welcome || checking
+    val motion = motionAllowed(model.reduceMotion)
+    val cover = opening(motion, 680)
+    val depth by animateFloatAsState(if (form) 1f else 0f, tween(if (motion) 340 else 0), label = "墨色")
+    val reveal = key(page, checking) { opening(motion && !checking, if (form) 270 else 460) }
     BoxWithConstraints(Modifier.fillMaxSize().background(Paper)) {
         val wide = maxWidth > maxHeight
-        val compact = maxHeight < 690.dp
+        val compact = maxHeight < 690.dp || maxWidth < 355.dp
+        val titleSize = minOf(if (compact) 54f else 64f, maxWidth.value * .225f / LocalDensity.current.fontScale)
         Image(painterResource(if (wide) R.drawable.valley else R.drawable.plum_cover), null,
             Modifier.matchParentSize().graphicsLayer {
-                scaleX = 1f + (1f - reveal.value) * .045f
+                scaleX = 1f + (1f - cover.value) * .055f + depth * .04f
                 scaleY = scaleX
-                alpha = .7f + .3f * reveal.value
+                alpha = .8f + .2f * cover.value
             }, contentScale = ContentScale.Crop, alignment = Alignment.TopCenter)
         if (motion && model.breeze) FallingPetals(Modifier.matchParentSize())
-        if (wide || form) Box(Modifier.matchParentSize().background(Paper.copy(if (wide) .69f else .27f)))
+        if (wide) Box(Modifier.matchParentSize().background(Paper.copy(.69f)))
         else Box(Modifier.matchParentSize().background(Brush.verticalGradient(
             0f to Color.Transparent, .27f to Color.Transparent, .4f to Paper.copy(.53f),
             .65f to Paper.copy(.36f), .82f to Color.Transparent)))
+        Box(Modifier.matchParentSize().graphicsLayer { alpha = depth }.background(Paper.copy(.22f)))
         val margin = when {
             wide -> 8.dp
-            form -> (maxHeight * .14f).coerceAtMost(145.dp)
+            checking -> maxHeight * .28f
+            form -> (maxHeight * (if (compact) .04f else .13f)).coerceAtMost(138.dp)
             compact -> maxHeight * .29f
             else -> maxHeight * .32f
         }
-        Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState())
+        val scroll = key(page, checking) { rememberScrollState() }
+        LaunchedEffect(model.message, scroll) {
+            if (model.message != null) {
+                withFrameNanos { }
+                scroll.scrollTo(scroll.maxValue)
+            }
+        }
+        Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(scroll)
             .padding(top = margin, bottom = 24.dp).graphicsLayer {
-                alpha = reveal.value
-                translationY = (1f - reveal.value) * 20f * density
+                alpha = .34f + .66f * reveal.value
+                translationY = (1f - reveal.value) * (if (form) 19f else 12f) * density
             }, horizontalAlignment = Alignment.CenterHorizontally) {
             if (form) {
                 Surface(Modifier.widthIn(max = 435.dp).fillMaxWidth().padding(horizontal = 16.dp),
                     shape = RoundedCornerShape(32.dp), color = Paper.copy(alpha = .97f),
                     border = BorderStroke(1.dp, Milk)) {
-                    CredentialsForm(page == Entry.Register, model)
+                    if (checking) CheckingAccount(model, motion)
+                    else CredentialsForm(page == Entry.Register, model)
                 }
             } else {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("我爱你", color = Ink, fontFamily = BrushFont,
-                        fontSize = if (compact) 54.sp else 64.sp, lineHeight = if (compact) 62.sp else 76.sp,
+                        fontSize = titleSize.sp, lineHeight = (titleSize * 1.2f).sp,
                         letterSpacing = 4.sp)
                     Text("梅\n间", color = Milk, fontFamily = BrushFont, fontSize = 16.sp, lineHeight = 17.sp,
-                        modifier = Modifier.background(Rose, RoundedCornerShape(5.dp))
+                        modifier = Modifier.graphicsLayer {
+                            val stamp = ((reveal.value - .42f) / .58f).coerceIn(0f, 1f)
+                            alpha = stamp
+                            scaleX = 1f + (1f - stamp) * .42f
+                            scaleY = scaleX
+                            rotationZ = -4f - 12f * (1f - stamp)
+                        }.background(Rose, RoundedCornerShape(5.dp))
                             .padding(horizontal = 4.dp, vertical = 5.dp))
                 }
-                Text("把相爱的日子，养成一树花", Modifier.padding(horizontal = 20.dp), textAlign = TextAlign.Center,
+                Text("把相爱的日子，养成一树花", Modifier.padding(horizontal = 20.dp).graphicsLayer {
+                    alpha = .45f + .55f * reveal.value
+                }, textAlign = TextAlign.Center,
                     fontSize = 15.sp, color = Ink, letterSpacing = 2.sp)
                 Spacer(Modifier.height(if (compact) 18.dp else 30.dp))
                 Row(Modifier.widthIn(max = 386.dp).fillMaxWidth().padding(horizontal = 26.dp),
@@ -98,10 +123,33 @@ fun LoginScreen(page: Entry, model: SessionViewModel) {
                     Spacer(Modifier.height(6.dp))
                     DemoButton(model.busy) { model.submit(demo = true) }
                 }
-                model.message?.let { Text(stringResource(it), Modifier.background(Paper, RoundedCornerShape(18.dp))
-                    .padding(horizontal = 16.dp, vertical = 10.dp), color = Rose) }
+                model.message?.let { Notice(it) }
             }
         }
+    }
+}
+
+@Composable
+private fun Notice(id: Int) {
+    Text(stringResource(id), Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+        .background(Blush, RoundedCornerShape(14.dp)).padding(horizontal = 14.dp, vertical = 9.dp),
+        color = Rose, textAlign = TextAlign.Center, fontSize = 14.sp, lineHeight = 21.sp)
+}
+
+@Composable
+private fun CheckingAccount(model: SessionViewModel, motion: Boolean) {
+    Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (motion) PlumBuddy(Modifier.size(66.dp))
+        else Image(painterResource(R.drawable.buddy), null, Modifier.size(66.dp))
+        val error = model.message
+        if (error == null) {
+            Text("正在打开花园…", fontFamily = BrushFont, fontSize = 25.sp, lineHeight = 32.sp)
+        } else {
+            Notice(error)
+            Button(onClick = model::verify) { Text(stringResource(R.string.retry)) }
+        }
+        TextButton(onClick = model::logout) { Text(stringResource(R.string.logout)) }
     }
 }
 
@@ -114,7 +162,7 @@ private fun DemoButton(busy: Boolean, start: () -> Unit) {
         Spacer(Modifier.width(6.dp))
         Text("参观示例花园")
     }
-    Text(if (busy) "正在连接花园…" else "示例仅供体验，退出后无法找回", color = Ink, fontSize = 12.sp,
+    Text(if (busy) "正在连接…" else "示例花园退出后无法找回，请勿上传私密内容", color = Ink, fontSize = 12.sp,
         lineHeight = 18.sp, textAlign = TextAlign.Center,
         modifier = Modifier.background(Paper.copy(.68f), CircleShape).padding(horizontal = 12.dp, vertical = 3.dp))
 }
@@ -122,11 +170,13 @@ private fun DemoButton(busy: Boolean, start: () -> Unit) {
 @Composable
 private fun CredentialsForm(register: Boolean, model: SessionViewModel) {
     val context = LocalContext.current
+    val focus = LocalFocusManager.current
     var isDemo by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         if (it) model.submit(isDemo) else model.permissionDenied()
     }
     fun start(demo: Boolean) {
+        focus.clearFocus()
         isDemo = demo
         if (BuildConfig.DEBUG && Build.VERSION.SDK_INT >= 37 &&
             context.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED
@@ -140,26 +190,32 @@ private fun CredentialsForm(register: Boolean, model: SessionViewModel) {
             }
             Text(if (register) "种下第一株梅" else "欢迎回来", Modifier.weight(1f),
                 fontSize = 28.sp, lineHeight = 34.sp, fontFamily = BrushFont)
-            if (model.reduceMotion) Image(painterResource(R.drawable.buddy), null, Modifier.size(42.dp))
+            if (!motionAllowed(model.reduceMotion)) Image(painterResource(R.drawable.buddy), null, Modifier.size(42.dp))
             else PlumBuddy(Modifier.size(42.dp))
         }
         if (BuildConfig.BUILD_TYPE == "beta") {
-            Text(if (register) "用户名 1～32 字，请使用 8～128 位独立测试密码。内测数据会上传到服务器，请勿填写真实私密内容。"
-                else "请使用内测账号登录。内测数据会上传到服务器，请勿填写真实私密内容。",
-                color = Quiet, fontSize = 14.sp, lineHeight = 21.sp)
+            if (register) Text("用户名 1～32 字，密码 8～128 位。请使用独立密码。",
+                color = Ink, fontSize = 14.sp, lineHeight = 21.sp)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Outlined.Lock, null, Modifier.size(17.dp), tint = Pine)
+                Spacer(Modifier.width(8.dp))
+                Text("内容会保存到服务器，请勿上传敏感信息。", color = Pine, fontSize = 13.sp, lineHeight = 20.sp)
+            }
         }
         OutlinedTextField(
             value = model.username, onValueChange = { model.edit(username = it) },
             label = { Text("用户名") }, shape = RoundedCornerShape(18.dp),
             enabled = !model.busy, singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
             modifier = Modifier.fillMaxWidth().testTag("username")
         )
-        SecretField(model.password, "密码", !model.busy, "password") { model.edit(password = it) }
-        if (register) SecretField(model.confirmation, "确认密码", !model.busy, "confirmation") {
+        SecretField(model.password, "密码", !model.busy, "password",
+            if (register) null else ({ start(false) })) { model.edit(password = it) }
+        if (register) SecretField(model.confirmation, "确认密码", !model.busy, "confirmation", { start(false) }) {
             model.edit(confirmation = it)
         }
-        model.message?.let { Text(stringResource(it), color = Rose) }
-        Button({ start(false) }, Modifier.fillMaxWidth().height(52.dp).testTag("submit"), enabled = !model.busy) {
+        model.message?.let { Notice(it) }
+        Button({ start(false) }, Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("submit"), enabled = !model.busy) {
             Text(if (model.busy) "请稍候…" else if (register) "注册" else "登录",
                 fontSize = 17.sp, fontWeight = FontWeight.Medium)
         }
@@ -172,13 +228,15 @@ private fun CredentialsForm(register: Boolean, model: SessionViewModel) {
 }
 
 @Composable
-private fun SecretField(value: String, label: String, enabled: Boolean, tag: String, change: (String) -> Unit) {
+private fun SecretField(value: String, label: String, enabled: Boolean, tag: String, submit: (() -> Unit)?, change: (String) -> Unit) {
     var visible by remember { mutableStateOf(false) }
     OutlinedTextField(value, change, Modifier.fillMaxWidth().testTag(tag),
         enabled = enabled, singleLine = true, shape = RoundedCornerShape(18.dp),
         label = { Text(label) },
         visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password,
+            imeAction = if (submit == null) ImeAction.Next else ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = { submit?.invoke() }),
         trailingIcon = {
             IconButton({ visible = !visible }) {
                 Icon(if (visible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,

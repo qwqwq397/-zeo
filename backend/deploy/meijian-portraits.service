@@ -1,10 +1,11 @@
 [Unit]
-Description=Meijian opt-in TokenHub processor for one beta account
+Description=Meijian opt-in portraits with shared free quota for registered beta accounts
 After=meijian-beta.service network-online.target
 Requires=meijian-beta.service
 PartOf=meijian-beta.service
 Wants=network-online.target
 ConditionPathExists=/etc/meijian-media/tokenhub.json
+ConditionPathExists=/etc/meijian-media/portraits.env
 
 [Service]
 User=meijian-media
@@ -13,6 +14,7 @@ WorkingDirectory=/opt/meijian-media/beta-current
 Environment=ILOVEYOU_ENV=beta
 Environment=ILOVEYOU_DB=/var/lib/meijian-media/beta/garden.sqlite3
 Environment=MEIJIAN_MIN_FREE_BYTES=4294967296
+EnvironmentFile=/etc/meijian-media/portraits.env
 LoadCredential=tokenhub.json:/etc/meijian-media/tokenhub.json
 ExecStart=/opt/meijian-media/api-venv/bin/python -B -m app.modules.portraits --systemd
 UMask=0077

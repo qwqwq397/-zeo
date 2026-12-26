@@ -8,12 +8,12 @@ from fastapi import APIRouter, HTTPException, Path as RoutePath, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import select
 
-from app.db.database import timestamp
+from app.db.database import Relationship, timestamp
 from app.db.garden import Media, Moment
 from app.modules.auth.router import CurrentSession, Database, resume_change
 from app.modules.media.router import MEDIA_DIR
 from app.modules.portraits.archive import (
-    CONSENT, MAX_GLB, PENDING, READABLE, CloudJob, Take, can_sample, expired, forget,
+    CONSENT, MAX_ACTIVE, MAX_GLB, PENDING, READABLE, CloudJob, Take, can_sample, expired, forget,
     path_for, remaining, revoke_moment, source, unlink_files,
 )
 from app.modules.relationships.router import owned
@@ -132,14 +132,19 @@ def start(rid: Relation, data: Selection, db: Database, session: CurrentSession)
         # Resolve retries before checking capacity: a lost 202 may be the last slot.
         capacity = remaining(db, uid)
         if capacity is None:
-            raise HTTPException(503, "三维生成暂未开通，照片不会外发")
+            raise HTTPException(503, "立体形象服务暂时不可用，照片未发出")
         if data.consent != CONSENT:
-            raise HTTPException(422, "请先确认本次照片外发和生成费用")
-        if db.scalar(select(Take.id).where(Take.sample.is_(False),
-                                            Take.state.in_(("queued", "processing")))):
-            raise HTTPException(409, "还有一份立体回忆正在生成，请稍后再试")
+            raise HTTPException(422, "请先确认使用照片和生成额度")
+        owners = db.scalars(select(Relationship.owner_id).select_from(Take)
+                            .join(Relationship, Relationship.id == Take.relationship_id)
+                            .where(Take.sample.is_(False), Take.state.in_(("queued", "processing")))
+                            .limit(MAX_ACTIVE)).all()
+        if uid in owners:
+            raise HTTPException(409, "你还有一个立体形象正在制作，请稍后再试")
         if capacity < 1:
-            raise HTTPException(429, "本服务的生成次数已用完，照片未外发")
+            raise HTTPException(429, "当前没有可用的生成额度，照片未发出")
+        if len(owners) >= MAX_ACTIVE:
+            raise HTTPException(409, "当前制作人数较多，请稍后再试。本次未消耗额度")
     pending = select(Take.id).where(Take.moment_id == data.moment_id, Take.state.in_(PENDING))
     if db.scalar(pending):
         raise HTTPException(409, "这张照片还有未结束的任务，请刷新后继续")

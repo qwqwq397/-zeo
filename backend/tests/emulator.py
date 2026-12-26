@@ -15,7 +15,7 @@ PORT = 18766 if ISOLATED else 8765
 ADB = ["adb", "-s", os.environ.get("ANDROID_SERIAL", "emulator-5554")]
 TESTS = ["registerAndRotate", "relaunchAndRetry", "drawerAndAccounts", "secondAccountOfflineExit",
          "changeAccountWithoutRestart", "portraitAndChatSurviveSwitch",
-         "writePolishResolveAndWater", "coTendWithAnotherUser"]
+         "writePolishResolveAndWater", "coTendWithAnotherUser", "inviteAndRevoke"]
 
 
 def run(path):
@@ -56,6 +56,7 @@ def run(path):
             cmd = ADB + ["shell", "am", "instrument", "-w", "-r", "-e", "live", "true",
                          "-e", "capture", "true", "-e", "class", f"com.example.iloveyou.{case}",
                          f"{PACKAGE}.test/androidx.test.runner.AndroidJUnitRunner"]
+            registrations_before = log.read_text().count("POST /api/v1/auth/register ")
             success = False
             print(test, flush=True)
             with subprocess.Popen(cmd, text=True, stdout=subprocess.PIPE) as runner:
@@ -84,7 +85,7 @@ def run(path):
                         elif step == "online":
                             start()
                         elif step in ("mismatch", "registered"):
-                            count = log.read_text().count("POST /api/v1/auth/register ")
+                            count = log.read_text().count("POST /api/v1/auth/register ") - registrations_before
                             print("registration requests", count)
                             assert count == int(step == "registered")
                     elif "OK (1 test)" in line:

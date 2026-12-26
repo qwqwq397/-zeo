@@ -30,7 +30,7 @@ class GardenSettingsTest {
         model.edit("测试名字", "虚构测试密码")
         ui.setContent { ILoveYouTheme { InfoDialog(R.string.settings, model, {}, {}) } }
         ui.onNodeWithText("登录后的首页").performScrollTo().performClick()
-        ui.onNodeWithText("日常点滴").performScrollTo().performClick()
+        ui.onNodeWithText("点滴").performScrollTo().performClick()
         for (title in listOf("月下赏梅", "梅园微风与落花", "减少启动动效", "屏幕保护")) {
             ui.onNodeWithText(title).performScrollTo().performClick()
         }
@@ -47,6 +47,20 @@ class GardenSettingsTest {
             restored.chooseStartTab(null)
             assertNull(SessionViewModel(application).startTab)
         }
+    }
+
+    @Test fun searchHelpAndReturnToPrivacy() {
+        val model = SessionViewModel(application)
+        ui.setContent { ILoveYouTheme { InfoDialog(R.string.settings, model, {}, {}) } }
+        ui.onNodeWithText("资料保存在哪里？").performScrollTo().performClick()
+        ui.onNodeWithText("共养伙伴").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("使用帮助").performScrollTo().performClick()
+        ui.onNode(hasSetTextAction()).performTextReplacement("邀请码")
+        ui.onNodeWithText("邀请码为什么用不了？").performScrollTo().performClick()
+        ui.onNodeWithText("怎么清空和梅团的对话？").assertDoesNotExist()
+        ui.onNode(hasSetTextAction()).performTextReplacement("zzzz")
+        ui.onNodeWithText("查看全部问题").performScrollTo().performClick()
+        ui.onNodeWithText("需要先邀请对方吗？").performScrollTo().assertIsDisplayed()
     }
 
     @Test fun helpExpandsAndReopensGuide() {

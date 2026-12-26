@@ -225,7 +225,15 @@ class GardenApi(val userId: Long, private val token: String, private val expired
                 val message = connection.errorStream?.bufferedReader()?.use { reader ->
                     runCatching { JSONObject(reader.readText()).optString("detail") }.getOrNull()
                 }
-                throw GardenHttpError(code, message?.takeIf { it.isNotBlank() } ?: "请求失败，请稍后重试")
+                // Older servers include environment details in this storage error.
+                val detail = when {
+                    code == 503 && message?.contains("存储空间不足") == true ->
+                        "保存空间不足，请稍后再上传。原文件仍在你的设备上。"
+                    code == 429 -> "操作太快了，请稍等片刻再试。"
+                    message.isNullOrBlank() || message.startsWith("[") -> "这次没能完成，请稍后重试。"
+                    else -> message
+                }
+                throw GardenHttpError(code, detail)
             }
             receive(connection)
         } catch (e: java.net.SocketTimeoutException) {
