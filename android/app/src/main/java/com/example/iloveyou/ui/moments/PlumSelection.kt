@@ -25,6 +25,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import com.example.iloveyou.R
+import com.example.iloveyou.data.repository.MomentLimits.CLIP_MS
+import com.example.iloveyou.data.repository.MomentLimits.CLIP_SECONDS
 import com.example.iloveyou.data.repository.rows
 import com.example.iloveyou.ui.theme.*
 import kotlin.math.roundToInt
@@ -32,6 +34,7 @@ import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import org.json.JSONObject
 
 @Composable
@@ -41,12 +44,20 @@ internal fun ColumnScope.PlumSelection(session: PlumSession, notes: List<JSONObj
     var query by remember { mutableStateOf("") }
     var selectedOnly by rememberSaveable { mutableStateOf(false) }
     var preview by remember { mutableStateOf<Frame?>(null) }
-    LaunchedEffect(session) {
-        runCatching { session.cover() }.getOrNull()?.let { frame ->
+    var retryCover by remember(session) { mutableIntStateOf(0) }
+    var coverFailed by remember(session) { mutableStateOf(false) }
+    LaunchedEffect(session, retryCover) {
+        coverFailed = false
+        try {
+            // A seek-heavy MP4 may need more than the small remote-cover cache.
+            // Read the full private original only when the user explicitly asks.
+            if (retryCover > 0) loadMedia(session.api, session.video.getLong("media_id"), session.source)
+            val frame = session.cover()
             preview = frame
-            if (frame.duration >= 300) {
-                session.clipDuration = minOf(frame.duration.toInt(), session.clipDuration)
-            }
+            session.clip = session.clip.withSource(frame.duration)
+        } catch (_: Exception) {
+            ensureActive()
+            coverFailed = true
         }
     }
     val context = LocalContext.current
@@ -117,7 +128,14 @@ internal fun ColumnScope.PlumSelection(session: PlumSession, notes: List<JSONObj
                         else "按这个顺序翻开。片段放不下的点滴留在回忆列。", color = Quiet, fontSize = 14.sp)
                 }
             } else {
-                item { PlumIntro(session, preview) }
+                item {
+                    PlumIntro(session, preview)
+                    if (coverFailed) {
+                        TextButton({ retryCover++ }) { Text("封面未载入 · 读取原片选片段") }
+                    } else if (retryCover > 0 && preview == null) {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                    }
+                }
                 item {
                     OutlinedTextField(value = query, onValueChange = { query = it.take(60) },
                         singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(19.dp),
@@ -202,7 +220,9 @@ internal fun ColumnScope.PlumSelection(session: PlumSession, notes: List<JSONObj
 @Composable
 private fun PlumIntro(session: PlumSession, preview: Frame?) {
     var trim by rememberSaveable { mutableStateOf(false) }
-    val duration = preview?.duration?.toInt() ?: 0
+    val clip = session.clip
+    val duration = clip.sourceMs
+    val canTrim = duration > PlumClip.MIN_MS
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(Milk)) {
         Box(Modifier.fillMaxWidth()) {
             Image(painterResource(R.drawable.valley), null, Modifier.matchParentSize(), contentScale = ContentScale.Crop,
@@ -219,24 +239,37 @@ private fun PlumIntro(session: PlumSession, preview: Frame?) {
                     Text(if (session.manual && session.picks.isNotEmpty()) "挑两三条回忆，在画面中拖动相纸，调节大小和时间。"
                         else "单指画梅。两根食指或双手捏合后靠近，停一拍再向两边拉开。留两秒看照片。",
                         color = Ink, fontSize = 13.sp, lineHeight = 19.sp)
-                    Text(if (duration > 300) "${plumTime(session.clipStart)} – ${plumTime(session.clipStart + session.clipDuration)}    选片段 ›"
-                        else "原片开头 · 最长 10 秒",
-                        Modifier.clickable(enabled = duration > 300) { trim = !trim }.padding(vertical = 3.dp),
+                    val range = "${plumTime(clip.start)} – ${plumTime(clip.end)}"
+                    Text(if (canTrim) "$range    " + if (trim) "收起" else "选片段 ›"
+                        else "原片开头 · 最长 $CLIP_SECONDS 秒",
+                        Modifier.fillMaxWidth().testTag("plumTrim")
+                            .clickable(enabled = canTrim) { trim = !trim }.padding(vertical = 5.dp),
                         fontWeight = FontWeight.SemiBold, color = Pine, fontSize = 13.sp)
                 }
             }
         }
-        if (trim && duration > 300) Column(Modifier.padding(horizontal = 14.dp)) {
-            Text("起点  ${plumTime(session.clipStart)}", color = Quiet, fontSize = 13.sp)
-            Slider(session.clipStart.toFloat(), {
-                session.clipStart = it.roundToInt()
-                session.clipDuration = minOf(session.clipDuration, duration - session.clipStart)
-            }, valueRange = 0f..(duration - 300).toFloat())
-            val maxDuration = minOf(duration - session.clipStart, 10000)
-            Text("截取  ${plumTime(session.clipDuration)}  ·  不修改原片", color = Quiet, fontSize = 13.sp)
-            if (maxDuration > 300) Slider(session.clipDuration.toFloat(), {
-                session.clipDuration = it.roundToInt()
-            }, valueRange = 300f..maxDuration.toFloat())
+        if (trim && canTrim) Column(Modifier.padding(horizontal = 14.dp, vertical = 9.dp)) {
+            Text("原片 ${plumTime(duration)}  ·  最长选 $CLIP_SECONDS 秒，不修改原片", color = Quiet, fontSize = 13.sp)
+            Row(Modifier.horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (seconds in listOf(10, 25, CLIP_SECONDS)) {
+                    val ms = seconds * 1000
+                    if (ms <= duration) CategoryChip("$seconds 秒", clip.duration == ms) {
+                        session.clip = clip.preset(ms)
+                    }
+                }
+                TextButton({ session.clip = PlumClip().withSource(duration.toLong()) }) {
+                    Text(if (duration <= CLIP_MS) "选整段" else "重置")
+                }
+            }
+            Text("起点  ${plumTime(clip.start)}", color = Quiet, fontSize = 13.sp)
+            Slider(clip.start.toFloat(), { session.clip = clip.move(it.roundToInt()) },
+                valueRange = 0f..clip.latestStart.toFloat(), modifier = Modifier.testTag("plumClipStart"))
+            Text("截取  ${plumTime(clip.duration)}", color = Quiet, fontSize = 13.sp)
+            if (clip.maxDuration > PlumClip.MIN_MS) Slider(clip.duration.toFloat(),
+                { session.clip = clip.resize(it.roundToInt()) },
+                valueRange = PlumClip.MIN_MS.toFloat()..clip.maxDuration.toFloat(),
+                modifier = Modifier.testTag("plumClipDuration"))
         }
     }
 }

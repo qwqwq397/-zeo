@@ -42,6 +42,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.iloveyou.data.repository.GardenApi
 import com.example.iloveyou.data.repository.GardenHttpError
+import com.example.iloveyou.data.repository.MomentLimits
 import com.example.iloveyou.data.repository.Relationship
 import com.example.iloveyou.ui.theme.Ink
 import com.example.iloveyou.ui.theme.Paper
@@ -243,8 +244,8 @@ internal fun MomentEditor(
                 clipData = ClipData.newRawUri("output", output)
                 addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 if (video) {
-                    putExtra(MediaStore.EXTRA_DURATION_LIMIT, 15)
-                    putExtra(MediaStore.EXTRA_SIZE_LIMIT, 48L * 1024 * 1024)
+                    putExtra(MediaStore.EXTRA_DURATION_LIMIT, MomentLimits.CLIP_SECONDS)
+                    putExtra(MediaStore.EXTRA_SIZE_LIMIT, MomentLimits.VIDEO_BYTES)
                 }
             })
         } catch (e: Exception) {
@@ -542,7 +543,7 @@ internal fun MomentEditor(
                 val tip = when {
                     media != null -> "更换影像会替换当前附件"
                     draft.mood == Mood.Conflict -> "心结会在树上长出苔点。等时机合适，再回来补写和解。"
-                    else -> "每篇可附一张照片或一段短片，最多 48 MB。"
+                    else -> "每篇可附一张照片（${MomentLimits.PHOTO_MIB} MB 内）或一段短片（${MomentLimits.VIDEO_MIB} MB 内）。"
                 }
                 Text(tip, fontSize = 13.sp, color = Mist, lineHeight = 20.sp)
             }
@@ -799,7 +800,7 @@ private fun VideoEditor(draft: MomentDraft, clip: Import, enabled: Boolean, play
             valueRange = 0f..(duration - 1).toFloat(), enabled = enabled
         )
         Text("拖动或轻点时间轴选封面，轻点画面播放", fontSize = 13.sp, color = Mist)
-        Text("想试指尖开梅？让手腕和指尖入镜，在下巴下方捏合，再向两侧拉开。发布后可从短片下方选回忆。",
+        Text("指尖开梅可选最长 ${MomentLimits.CLIP_SECONDS} 秒。让手腕和指尖入镜，双手靠近停一拍，再向两侧拉开。发布后可选回忆。",
             Modifier.fillMaxWidth().background(PaleGreen, RoundedCornerShape(12.dp)).padding(12.dp),
             fontSize = 13.sp, lineHeight = 20.sp, color = Pine)
     }

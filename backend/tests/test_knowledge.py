@@ -12,6 +12,7 @@ class KnowledgeTest(unittest.TestCase):
         for query, key, fact in (
             ("指尖开梅的「识别手势」按钮是灰的", "plum", "美好"),
             ("只看花迹怎么用", "plum", "不选图文"),
+            ("指尖开梅能选多长的片段？", "plum", "30 秒"),
             ("梅团能做什么", "tools", "摘录"),
             ("互动版怎么另存 ＭＰ４？", "plum_export", "不含互动链接"),
             ("梅树上的苔点怎么消掉？", "repair", "补写和解"),
@@ -23,7 +24,7 @@ class KnowledgeTest(unittest.TestCase):
             ("我想知道怎么新建练习", "practice", "右侧人物"),
             ("为什么关联了点滴，练习进度没变？", "practice", "我做到了"),
             ("梅树怎样才能开花", "growth", "不能判断感情"),
-            ("日常点滴附件能有多大？", "moment", "48 MB"),
+            ("日常点滴附件能有多大？", "moment", "照片最多 48 MiB，视频最多 128 MiB"),
             ("立体回忆会把照片传到哪里", "portrait", "腾讯云混元"),
         ):
             with self.subTest(query=query):

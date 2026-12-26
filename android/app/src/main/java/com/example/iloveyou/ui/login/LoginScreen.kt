@@ -181,6 +181,8 @@ private fun DemoButton(busy: Boolean, start: () -> Unit) {
 private fun CredentialsForm(register: Boolean, model: SessionViewModel) {
     val context = LocalContext.current
     val focus = LocalFocusManager.current
+    var cardRevision by remember(register) { mutableIntStateOf(0) }
+    var cardFilled by remember(register) { mutableStateOf(false) }
     var isDemo by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         if (it) model.submit(isDemo) else model.permissionDenied()
@@ -212,15 +214,31 @@ private fun CredentialsForm(register: Boolean, model: SessionViewModel) {
                 Text("这台手机会记住登录状态。内容会同步到服务器，请勿上传敏感信息。", color = Pine, fontSize = 13.sp, lineHeight = 20.sp)
             }
         }
+        if (!register && (BuildConfig.BUILD_TYPE == "beta" || BuildConfig.DEBUG)) {
+            CardImport(!model.busy) { card ->
+                if (model.entry == Entry.Login && !model.busy) {
+                    focus.clearFocus()
+                    cardRevision++
+                    cardFilled = true
+                    model.edit(username = card.username, password = card.password)
+                }
+            }
+        }
         OutlinedTextField(
-            value = model.username, onValueChange = { model.edit(username = it) },
+            value = model.username, onValueChange = { cardFilled = false; model.edit(username = it) },
             label = { Text("用户名") }, shape = RoundedCornerShape(18.dp),
             enabled = !model.busy, singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
             modifier = Modifier.fillMaxWidth().testTag("username")
         )
-        SecretField(model.password, "密码", !model.busy, "password",
-            if (register) null else ({ start(false) })) { model.edit(password = it) }
+        key(cardRevision) {
+            SecretField(model.password, "密码", !model.busy, "password",
+                if (register) null else ({ start(false) })) { cardFilled = false; model.edit(password = it) }
+        }
+        if (cardFilled) {
+            Text("已填入体验卡，请核对用户名后登录。共享账号的修改会保留，体验后请退出。",
+                color = Pine, fontSize = 13.sp, lineHeight = 20.sp)
+        }
         if (register) SecretField(model.confirmation, "确认密码", !model.busy, "confirmation", { start(false) }) {
             model.edit(confirmation = it)
         }

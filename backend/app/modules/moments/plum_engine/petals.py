@@ -114,10 +114,15 @@ PETAL = (sk.Path().moveTo(0, 5).cubicTo(-12, -6, -31, -17, -24, -37)
          .cubicTo(-17, -58, 16, -54, 23, -36).cubicTo(30, -19, 9, -3, 0, 5).close())
 RIM = sk.Path().moveTo(-24, -34).cubicTo(-18, -55, 11, -55, 21, -36)
 VEIN = sk.Path().moveTo(-12, -37).quadTo(-15, -23, 0, -3)
+FOLD = (sk.Path().moveTo(1, -4).quadTo(5, -25, 19, -38)
+        .quadTo(20, -24, 1, -4).close())
 HUES = [sk.GradientShader.MakeLinear([(-7, -51), (4, -3)], colors) for colors in (
     [0xffffdacf, 0xffff8a8e, 0xffe93558, 0xff981137],
     [0xffffeecc, 0xffffb9a6, 0xfffb6380, 0xffb21848])]
 HALO = sk.GradientShader.MakeRadial((0, 0), 1, [0xffffe9aa, 0x6affb357, 0x00ff9f71])
+EDGE = [sk.GradientShader.MakeRadial((0, 0), 1, colors) for colors in (
+    [0xaffa8c75, 0x6effbc82, 0x00ffad91],
+    [0xa67ec8bb, 0x6badc8cd, 0x00aec8d1])]
 LEAF = sk.Path().moveTo(-10, 0).quadTo(1, -12, 23, -8).quadTo(10, 4, -10, 0)
 CALYX = (sk.Path().moveTo(-33, 5).quadTo(-27, 40, -3, 39).lineTo(0, 50)
          .lineTo(3, 39).quadTo(29, 38, 33, 2).lineTo(11, 21).lineTo(0, 5)
@@ -158,13 +163,15 @@ def flower(c, x, y, r, alpha, angle, opened=1., bud=False):
             c.rotate(a + 15 * (1 - u))
             c.scale((.30 + .70 * u) * (1 + (i % 3) * .032), (.23 + .77 * u) * (1 - .042 * (i % 2)))
             c.drawPath(PETAL, wash(HUES[i % 2], alpha))
+            c.drawPath(FOLD, tint(0x8d1035, .31 * alpha))
             c.drawPath(PETAL, tint(0x981635, .73 * alpha, 1.75))
             c.drawPath(RIM, tint(0xfff4d5, .85 * alpha, 1.85))
             c.drawPath(VEIN, tint(0xffdcc6, .46 * alpha, 1.25))
             c.restore()
         center = ease((opened - .41) / .48)
         if center > 0:
-            c.drawCircle(0, 0, 12 * center, tint(0x930d36, alpha))
+            c.drawCircle(0, 0, 14 * center, tint(0x930d36, alpha))
+            c.drawCircle(0, 0, 7 * center, tint(0xff8340, alpha))
             stem, pollen = tint(0xffce6a, alpha, 1.45), tint(0xfff5b0, alpha)
             for j in range(11):
                 c.rotate(360 / 11)
@@ -175,19 +182,44 @@ def flower(c, x, y, r, alpha, angle, opened=1., bud=False):
     c.restore()
 
 
-def drift(c, x, y, angle, alpha):
+def drift(c, x, y, angle, alpha, size=14., roll=0., pale=False):
+    """The near face foreshortens as the petal rolls. Keep its midrib at the pivot."""
+    if alpha < .014:
+        return
+    depth = cos(roll)
     c.save()
     c.translate(x, y)
     c.rotate(angle)
-    c.scale(.22, .31)
-    c.drawPath(PETAL, wash(HUES[0], alpha))
+    c.scale(size * (.16 + .62 * abs(depth)) / 50, size / 50)
+    c.translate(0, 24)
+    c.drawPath(PETAL, wash(HUES[int(pale or depth < 0)], alpha))
+    c.drawPath(FOLD, tint(0xa6214b, .5 * alpha))
+    c.drawPath(RIM, tint(0xffedd0, .82 * alpha, 3.1))
     c.restore()
+
+
+def spill(c, x, y, age, direction, opacity, count, reach, bud=False):
+    """A small wind-driven arc. Front petals fall faster, back petals linger."""
+    for j in range(count):
+        near = j % 3 == 0
+        u = (age - j * 58) / (1070 if near else 1430)
+        if not 0 < u < 1:
+            continue
+        alpha = opacity * (.91 if near else .66) * ease(u * 5) * ease((1 - u) * 3)
+        gust = (1 - (1 - u) ** 3) * (.44 + .17 * (j % 4))
+        dx = direction * reach * gust + 26 * sin(u * 7 + j) * u
+        dy = (245 if near else 194) * u * u - (45 + 32 * (j % 4)) * sin(pi * u)
+        drift(c, x + dx, y + dy, j * 63 + direction * u * 189,
+              alpha, 37 if near else 17 + (j % 2) * 5, u * 8 + j * 2, bud)
+        if near:
+            glow(c, x + dx*.78, y + dy*.67 - 16, 12, alpha*.8)
 
 
 class Petals:
     def __init__(self, width, height, tips, pulls):
         self.unit = min(width, height) / 1000
-        w, h = width / self.unit, height / self.unit
+        self.w = w = width / self.unit
+        self.h = h = height / self.unit
         samples = {}
         for t, x, y in tips:
             samples.setdefault(t, []).append(Point(t, x * w, y * h))
@@ -202,6 +234,40 @@ class Petals:
     def seal(self, canvas, x, y, radius, opacity, bud):
         glow(canvas, x, y, radius * 1.55, opacity * .8)
         flower(canvas, x, y, radius, opacity, -17, bud=bud)
+
+    def _atmosphere(self, c, ms, event):
+        # Draw before the paper. Even the longer 30s clips remain quiet around the face.
+        age, left = ms - event["start_ms"], event["end_ms"] - ms
+        if age <= 0 or left <= 0:
+            return
+        alpha = ease(age / 420) * ease(left / 520)
+        mid = event["x"] + .5 * event["w"]
+        side = 1 if mid < .5 else -1
+        bud = event["style"] == "bud"
+        edge_x = self.w if side > 0 else 0
+        edge_y = self.h * .77 + 36 * sin(ms / 1200)
+        c.save()
+        c.translate(edge_x, edge_y)
+        c.scale(275, 407)
+        c.drawCircle(0, 0, 1, wash(EDGE[int(bud)], alpha * (.29 + .06 * sin(ms / 850))))
+        c.restore()
+        # Independent periods avoid synchronised confetti. Only the outer 18% is lit.
+        for j in range(3):
+            period = 2910 + j * 514
+            u = ((ms + j * 1253) % period) / period
+            x = edge_x - side * (50 + j*38 + 31*sin(5*u+j))
+            y = self.h * (.45 + .25*u + .35*u*u) + 38 * sin(6*u + j)
+            a = alpha * sin(pi*u)
+            if j == 1:
+                glow(c, x, y, 19, a * .64)
+            else:
+                drift(c, x, y, 23 + u * 160 + j * 74, a * .52, 19 + 5*j, 7*u + j, bud)
+        direction = {"swipe_next": -1, "swipe_prev": 1}.get(event.get("gesture"))
+        if direction and age < 1800:
+            # The palm pushes the spray out towards its destination, below the eyes.
+            y = max(.58, min(.81, event["y"] + .67 * event["h"]))
+            spill(c, self.w * (.5 + .14 * direction), y * self.h, age, direction,
+                  ease(left / 350), 6, min(.34 * self.w, 408), bud)
 
     @staticmethod
     def _sprig(c, ms, s, alpha):
@@ -218,30 +284,41 @@ class Petals:
         age = ms - t
         if age <= 0:
             return
-        grow = ease(age / 260)
+        grow = ease(age / 290)
         x, y = s.root.x + (x-s.root.x)*grow, s.root.y + (y-s.root.y)*grow
         c.save()
         c.translate(s.root.x, s.root.y)
         c.rotate(s.angle)
         c.scale(grow, grow)
         c.drawLine(0, 0, s.length, 0, tint(0x572a38, alpha, 5))
-        for dx, dy in ((-18, -75), (25, 64)):
+        # The first lateral shoot carries a smaller bud. The second catches up later.
+        for dx, dy in ((-17, -97), (36, 72)):
+            q = ease((age - (120 if dy < 0 else 218)) / 300)
+            if q <= 0:
+                continue
             u = s.length + dx
-            c.drawLine(14, 0, u, dy, tint(0x572a38, alpha, 3))
             c.save()
+            c.translate(14, 0)
+            c.scale(q, q)
+            c.translate(-14, 0)
+            twig = sk.Path().moveTo(14, 0).quadTo(u-24, dy*.36, u, dy)
+            c.drawPath(twig, tint(0x572a38, alpha, 4))
+            c.drawPath(twig, tint(0xf9bc80, alpha*.65, 1.4))
             c.translate(u, dy)
             c.rotate(72 if dy > 0 else -28)
+            c.drawLine(-3, 0, -20, 17, tint(0x572a38, alpha, 2))
             c.drawPath(LEAF, tint(0x546947, alpha))
-            flower(c, 0, -10, 19 if dy < 0 else 15, alpha, 10, bud=True)
+            c.drawLine(0, 0, 16, -6, tint(0xe5d282, alpha*.86, 1.6))
+            flower(c, 0, -10, 22 if dy < 0 else 17, alpha, 10, bud=True)
+            if dy < 0:
+                flower(c, -20, 17, 12, alpha*.88, -46, bud=True)
             c.restore()
         c.restore()
-        glow(c, x, y, 76, .53 * grow * alpha)
-        flower(c, x, y, 56, alpha, s.angle * .15 + 6 * sin(age / 370), min(1, age / 450))
-        for j in range(3):
-            u = (age - 670 - 87 * j) / 665
-            if 0 < u < 1:
-                drift(c, x + (j-1)*37 + 40*sin(u*4+j), y + 66*u + 106*u*u,
-                      135*j + 180*u, alpha * sin(pi*u))
+        glow(c, x, y, 96, .54 * grow * alpha)
+        swell = 1 + .075 * sin(pi * ease((age - 290) / 455))
+        flower(c, x, y, 62 * swell, alpha, s.angle * .15 + 6 * sin(age / 370), min(1, age / 475))
+        side = 1 if s.wood[-1].x > s.wood[0].x else -1
+        spill(c, x, y, age - 405, side, alpha, 4, 113)
 
     @staticmethod
     def _opening(c, ms, origin, progress, seed, fingers):
@@ -261,21 +338,33 @@ class Petals:
                 if seed and seed.gap(origin) < 590:
                     ax, ay = seed.x-x+ax*.35, seed.y-y+ay*.35
                 drift(c, x+ax*(1-g)+sin(pi*g)*45*sin(theta),
-                      y+ay*(1-g)-sin(pi*g)*66, 60*k+228*g, .94*sin(pi*g))
+                      y+ay*(1-g)-sin(pi*g)*66, 60*k+228*g, .94*sin(pi*g),
+                      19 + 7 * (k % 2), k + 4*g)
         if len(fingers) == 2:
             a, b = sorted(fingers, key=lambda p: p.x)
             string = sk.Path().moveTo(a.x, a.y).quadTo((a.x+b.x)/2, (a.y+b.y)/2+39, b.x, b.y)
             c.drawPath(string, tint(0x853733, .55*g*tail, 4))
             c.drawPath(string, tint(0xffda88, .94*g*tail, 2.2))
             for p, side in ((a, -1), (b, 1)):
-                flower(c, p.x + side*20, p.y - 34, 31, tail, side*33, ease(open_by*2))
-        glow(c, x, y, 86, g*(1-open_by))
-        flower(c, x, y, 48, (1-open_by)*tail, -28+g*26, g)
+                flower(c, p.x + side*27, p.y - 41, 39, tail, side*33, ease(open_by*2))
+                # Little pearls travel along the lifting filament at the measured speed.
+                for j in (0, 1):
+                    t = min(1., open_by * 1.24 - j*.2)
+                    if 0 < t < 1:
+                        k = .5 + side*.5*t
+                        px = a.x + (b.x-a.x)*k
+                        py = a.y + (b.y-a.y)*k + 78*k*(1-k)
+                        glow(c, px, py, 16, sin(pi*t)*tail)
+                        c.drawCircle(px, py, 3, tint(0xfff7d2, sin(pi*t)*tail))
+        glow(c, x, y, 98, g*(1-open_by))
+        flower(c, x, y, 55, (1-open_by)*tail, -28+g*26, g)
 
-    def draw(self, canvas, ms):
+    def draw(self, canvas, ms, event=None):
         c = canvas
         c.save()
         c.scale(self.unit, self.unit)
+        if event is not None:
+            self._atmosphere(c, ms, event)
         fingers = []
         for line in self.lines:
             if line[0].ms <= ms <= line[-1].ms + 108:

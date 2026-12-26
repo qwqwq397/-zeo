@@ -247,8 +247,9 @@ private fun PortraitChooser(book: PortraitBook) {
 @Composable
 private fun Composer(book: PortraitBook, photo: PortraitSource) {
     val scope = rememberCoroutineScope()
-    var confirm by remember(photo, book.frame, book.day, book.sample) {
-        mutableStateOf(false)
+    // Bind the confirmation to the billing mode displayed after the last refresh.
+    var confirmationMode by remember(photo, book.frame, book.day, book.sample) {
+        mutableStateOf<Boolean?>(null)
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -265,11 +266,13 @@ private fun Composer(book: PortraitBook, photo: PortraitSource) {
                 Text("先查看进行中的任务", color = Pine)
             } else if (book.canStart) {
                 Button(onClick = {
-                    if (book.sample) confirm = true
+                    if (book.sample) confirmationMode = false
                     else book.run(scope) {
                         // Quota can change while the photo is being framed. Refresh without submitting.
                         book.refresh()
-                        confirm = book.page == PortraitPage.Compose && book.canStart
+                        confirmationMode = book.paidContinuation.takeIf {
+                            book.page == PortraitPage.Compose && book.canStart
+                        }
                     }
                 }, enabled = !book.busy && portraitDateValid(book.day),
                     modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
@@ -279,10 +282,10 @@ private fun Composer(book: PortraitBook, photo: PortraitSource) {
             } else TextButton(enabled = !book.busy, onClick = { book.run(scope) { book.refresh() } }) {
                 Text(if (book.hunyuan) "刷新额度" else "重新连接", color = Pine)
             }
-            if (confirm && book.canStart) {
-                GenerationConfirmation(book, bitmap, dismiss = { confirm = false }) {
-                    if (!confirm || book.busy) return@GenerationConfirmation
-                    confirm = false
+            if (confirmationMode == book.paidContinuation && book.canStart) {
+                GenerationConfirmation(book, bitmap, dismiss = { confirmationMode = null }) {
+                    if (confirmationMode != book.paidContinuation || book.busy) return@GenerationConfirmation
+                    confirmationMode = null
                     book.run(scope) { book.start(authorized = book.hunyuan) }
                 }
             }
@@ -306,7 +309,11 @@ private fun GenerationConfirmation(
                 if (book.sample) {
                     Text("只在示例花园中预览固定陶俑，不会根据照片生成人物。", color = Quiet)
                 } else {
-                    Text("本次生成会消耗 1 次共享额度。",
+                    Text(when {
+                        !book.paidContinuation -> "本次生成会消耗 1 次共享额度。"
+                        book.remaining > 0 -> "本次生成优先使用共享免费额度。免费额度用完后，腾讯云将按量计费，费用由梅间服务方承担。"
+                        else -> "共享免费额度预计已用完。本次生成可能产生按量费用，由梅间服务方承担。"
+                    },
                         color = Pine, fontWeight = FontWeight.Medium)
                     Text("确认即表示你有权使用这张照片，并同意将框选区域发给腾讯云混元。",
                         color = Quiet, fontSize = 14.sp, lineHeight = 21.sp)
@@ -328,6 +335,8 @@ internal fun PortraitAvailability(book: PortraitBook, composing: Boolean = false
         book.sample -> "示例花园只展示小陶俑。退出后无法找回这里的记录。"
         book.entries.any { it.waiting } -> "有一份立体回忆正在制作，完成后可以继续生成。"
         !book.hunyuan -> "生成服务暂时不可用。你仍然可以预览构图、回看已保存的形象。"
+        book.paidContinuation && book.remaining == 0 -> "免费额度预计已用完。继续生成可能产生费用，由梅间服务方承担。回看免费。"
+        book.paidContinuation -> "共享免费额度预计还剩 ${book.remaining} 次。用完后可继续生成，按量计费。回看免费。"
         book.remaining == 0 -> "当前没有可用的共享额度。稍后可以刷新，已保存的形象仍能回看。"
         composing -> return
         else -> "共享额度还剩 ${book.remaining} 次。回看已保存的形象不消耗额度。"

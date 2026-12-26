@@ -222,7 +222,9 @@ private class PortraitStage(
     override fun onDetachedFromWindow() {
         lifecycle.removeObserver(this)
         stopFrames()
-        removeAllViews()
+        // ViewGroup has already detached its children. removeAllViews() can dispatch
+        // detach again while this parent is still attached, destroying Filament twice.
+        texture?.let { removeView(it) }
         texture = null
         super.onDetachedFromWindow()
     }

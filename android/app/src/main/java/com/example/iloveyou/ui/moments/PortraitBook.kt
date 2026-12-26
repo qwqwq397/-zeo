@@ -90,7 +90,10 @@ internal class PortraitBook(val api: GardenApi, val rid: Long, private val entry
     val hunyuan get() = mode == "hunyuan"
     var remaining by mutableIntStateOf(0)
         private set
-    val canStart get() = (sample || (hunyuan && remaining > 0)) && entries.none { it.waiting }
+    var paidContinuation by mutableStateOf(false)
+        private set
+    val canStart get() = (sample || (hunyuan && (remaining > 0 || paidContinuation))) &&
+        entries.none { it.waiting }
     var ready by mutableStateOf(false)
         private set
     var busy by mutableStateOf(false)
@@ -143,6 +146,7 @@ internal class PortraitBook(val api: GardenApi, val rid: Long, private val entry
         val data = api.get(root)
         currentCoroutineContext().ensureActive()
         mode = data.optString("mode")
+        paidContinuation = hunyuan && data.optBoolean("paid_continuation", false)
         remaining = data.optInt("remaining", 0).coerceAtLeast(0)
         title = data.optString("name")
         entries = data.rows().map { PortraitTake.read(it) }.filter { it.sample == sample }
@@ -226,7 +230,7 @@ internal class PortraitBook(val api: GardenApi, val rid: Long, private val entry
             .put("right", frame.right.toDouble()).put("bottom", frame.bottom.toDouble())
         val body = JSONObject().put("client_id", request).put("captured_on", day)
             .put("moment_id", note.mid).put("media_id", note.media).put("frame", crop)
-        if (hunyuan) body.put("consent", "hy-3d-3.6-flash-v1")
+        if (hunyuan) body.put("consent", if (paidContinuation) "hy-3d-3.6-flash-paid-v2" else "hy-3d-3.6-flash-v1")
         val result = try {
             PortraitTake.read(api.post(root, body)).also {
                 if (it.sample != sample || it.mid != note.mid || it.media != note.media) {

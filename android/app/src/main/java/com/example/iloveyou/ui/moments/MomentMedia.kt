@@ -14,6 +14,7 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import com.example.iloveyou.data.repository.GardenApi
+import com.example.iloveyou.data.repository.MomentLimits
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -37,7 +38,7 @@ internal data class Frame(val bitmap: Bitmap, val duration: Long = 0L)
 
 internal fun clipTime(ms: Long) = "%d:%02d".format(ms / 60_000, (ms / 1000) % 60)
 
-private const val MAX_BYTES = 48 * 1024 * 1024
+private const val FEED_CACHE_BYTES = 96L * 1024 * 1024
 
 internal suspend fun pickFile(context: Context, uri: Uri, draftScope: String): Import = withContext(Dispatchers.IO) {
     val base = File(context.cacheDir, "moment-drafts")
@@ -54,20 +55,23 @@ internal suspend fun pickFile(context: Context, uri: Uri, draftScope: String): I
     try {
         val asset = resolver.openAssetFileDescriptor(uri, "r") ?: throw IOException("无法读取，请重新选择")
         val expected = asset.declaredLength
-        asset.use { it.createInputStream().use { input ->
-            destination.outputStream().use { out ->
-                val buffer = ByteArray(64 * 1024)
-                var total = 0L
-                while (true) {
-                    currentCoroutineContext().ensureActive()
-                    val bytes = input.read(buffer)
-                    if (bytes < 0) break
-                    total += bytes
-                    if (total > MAX_BYTES) throw IOException("文件大于 48 MB，请选择较小的照片或短片")
-                    out.write(buffer, 0, bytes)
+        asset.use {
+            MomentLimits.checkOriginal(expected, video)
+            it.createInputStream().use { input ->
+                destination.outputStream().use { out ->
+                    val buffer = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val bytes = input.read(buffer)
+                        if (bytes < 0) break
+                        total += bytes
+                        MomentLimits.checkOriginal(total, video)
+                        out.write(buffer, 0, bytes)
+                    }
                 }
             }
-        } }
+        }
         if (expected >= 0 && expected != destination.length()) {
             throw IOException("素材读取不完整，请下载原文件后重新选择")
         }
@@ -259,12 +263,11 @@ internal suspend fun loadMedia(
         api.download(id, temp, progress)
         currentCoroutineContext().ensureActive()
         if (temp.length() == 0L || !temp.renameTo(destination)) throw IOException("下载失败，请重试")
-        // Keep at most 96 MiB / 40 complete files in this feed. A retained
-        // preview can always re-fetch an evicted file when the user taps it.
+        // A video larger than the feed budget can stay as the sole entry.
         var size = destination.length()
         parent.listFiles()?.filter { it != destination && it.name.toLongOrNull() != null }
             ?.sortedByDescending { it.lastModified() }?.forEachIndexed { index, cached ->
-                if (index >= 39 || size + cached.length() > MAX_BYTES * 2L) cached.delete()
+                if (index >= 39 || size + cached.length() > FEED_CACHE_BYTES) cached.delete()
                 else size += cached.length()
             }
     } finally {

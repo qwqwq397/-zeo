@@ -85,7 +85,7 @@ class Gestures(TestCase):
         self.assertIn("未检测", manifest["notice"])
         self.assertEqual([e["target_moment_id"] for e in manifest["events"]], [1, 2, 3])
         self.assertTrue(all(e["gesture"] == "manual" for e in manifest["events"]))
-        for duration in (150, 305, 560, 6310, 9999):
+        for duration in (150, 305, 560, 6310, 9999, 25000, 30000):
             cards = proposed(30, duration)
             last = 0
             for start, end, *_ in cards:
@@ -147,6 +147,46 @@ class VideoEngine(TestCase):
         self.assertEqual(result.returncode == 0, success, result.stderr)
         if success:
             self.assertEqual((self.root / "progress.txt").read_text(), "100")
+
+    def test_half_minute_60fps_input_30fps_export_and_late_audio(self):
+        import av
+
+        # Crop off the first 750 ms of a 60 fps source. A brief test signal near
+        # the far end makes silent truncation or loss of trim offset detectable.
+        self.command("-f", "lavfi", "-i", "testsrc2=size=192x108:rate=60:duration=31",
+                     "-f", "lavfi", "-i", "sine=f=410:duration=0.25",
+                     "-af", "adelay=29950,apad=whole_dur=31", "-c:a", "aac", "-c:v", "libx264",
+                     "-preset", "ultrafast", "-threads", "1", "clip.mp4")
+        file = self.root / "clip.mp4"
+        # A sparse free-space box exercises raw input above the old 48 MiB ceiling.
+        with file.open("r+b") as f:
+            size = 49 * 1024**2
+            left = size - f.seek(0, 2)
+            f.write(left.to_bytes(4, "big") + b"free")
+            f.truncate(size)
+        self.spec.update(duration_ms=30001, clip_start_ms=750, mode="manual", effect_version=2,
+                         items=[dict(moment_id=42, text="第二十五秒", style="bloom")])
+        self.worker("analyze", success=False)
+        self.assertIn("30 秒", (self.root / "error.txt").read_text())
+        self.spec["duration_ms"] = 30000
+        self.worker("analyze")
+        path = self.root / "manifest.json"
+        manifest = json.loads(path.read_text())
+        self.assertEqual((manifest["clip_start_ms"], manifest["duration_ms"]), (750, 30000))
+        manifest["events"][0].update(start_ms=25000, end_ms=30000)
+        path.write_text(json.dumps(manifest))
+        self.worker("render")
+        movie = self.root / "output.mp4"
+        self.assertLessEqual(movie.stat().st_size, 48 * 1024**2)
+        with av.open(str(movie)) as stream:
+            video = stream.streams.video[0]
+            self.assertEqual(video.average_rate, 30)
+            self.assertEqual(sum(1 for _ in stream.decode(video=0)), 900)
+        with av.open(str(movie)) as stream:
+            loud = [f.time for f in stream.decode(audio=0) if abs(f.to_ndarray()).max() > .01]
+            self.assertTrue(loud)
+            self.assertAlmostEqual(loud[0], 29.2, delta=.06)
+            self.assertAlmostEqual(loud[-1], 29.45, delta=.06)
 
     def test_rotation_vfr_clip_audio_and_no_baked_identifiers(self):
         import av

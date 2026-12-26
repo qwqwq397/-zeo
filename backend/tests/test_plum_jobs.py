@@ -54,7 +54,7 @@ class TimelineTest(HttpTestCase):
                     [dict(moment_id=self.text, style="bud", include_repair=True)],
                     [dict(moment_id=self.video, style="bloom")]):
             self.call(self.path_api, dict(self.data, items=bad), self.token, 422)
-        for bad in [dict(duration_ms=10001), dict(clip_start_ms=-1), dict(video_moment_id=self.text)]:
+        for bad in [dict(duration_ms=30001), dict(clip_start_ms=-1), dict(video_moment_id=self.text)]:
             self.call(self.path_api, dict(self.data, **bad), self.token, 422)
         job = self.start_job()
         self.assertEqual(self.start_job()["job_id"], job["job_id"])
@@ -66,6 +66,17 @@ class TimelineTest(HttpTestCase):
         self.delete_job()
         self.call(self.prefix, token=self.token, status=404)
         self.assertFalse(self.db.execute("select id from plum_jobs").fetchall())
+
+    def test_new_clip_budget_preserves_old_retry_signature(self):
+        self.data.pop("duration_ms")
+        legacy = self.start_job()
+        self.data.update(duration_ms=10000)
+        self.assertEqual(self.start_job()["job_id"], legacy["job_id"])
+        self.delete_job()
+        self.data.update(client_id="long", duration_ms=30000, effect_version=2)
+        long_clip = self.start_job()
+        self.assertEqual(self.start_job()["job_id"], long_clip["job_id"])
+        self.delete_job()
 
     def test_source_deleted_or_expired(self):
         self.start_job()

@@ -317,7 +317,7 @@ class Renderer:
         c = sk.Canvas(rgba, colorType=sk.ColorType.kRGBA_8888_ColorType)
         active = next((e for e in self.events if e["start_ms"] <= ms < e["end_ms"]), None)
         if self.petals:
-            self.petals.draw(c, ms)
+            self.petals.draw(c, ms, active)
             if active:
                 self.unfold(c, ms, active)
         else:

@@ -42,6 +42,8 @@ private class PlumPlayback(
 ) : TextureView.SurfaceTextureListener {
     private var media: MediaPlayer? = null
     var ready by mutableStateOf(false)
+    var hasFrame by mutableStateOf(false)
+        private set
     var failed by mutableStateOf(false)
     private var seeking = false
     private var desired: Int? = null
@@ -68,7 +70,8 @@ private class PlumPlayback(
                     else if (session.playing) start()
                 }
                 player.setOnCompletionListener {
-                    if (media === it) {
+                    // A completion for the old position can arrive after a paused seek.
+                    if (media === it && session.playing && !seeking) {
                         session.playing = false
                         session.playhead = duration
                     }
@@ -84,7 +87,11 @@ private class PlumPlayback(
     }
 
     override fun onSurfaceTextureSizeChanged(t: SurfaceTexture, w: Int, h: Int) = Unit
-    override fun onSurfaceTextureUpdated(t: SurfaceTexture) = Unit
+    override fun onSurfaceTextureUpdated(t: SurfaceTexture) {
+        // Prepared signals decoder readiness. Only the first TextureView update
+        // confirms that a frame is actually visible after opening a linked post.
+        if (media != null && !hasFrame) hasFrame = true
+    }
     override fun onSurfaceTextureDestroyed(t: SurfaceTexture): Boolean {
         release()
         return true
@@ -92,6 +99,7 @@ private class PlumPlayback(
 
     fun release() {
         ready = false
+        hasFrame = false
         seeking = false
         desired = null
         media?.release()
@@ -174,14 +182,14 @@ internal fun PlumMovie(session: PlumSession, film: PlumManifest, modifier: Modif
                         TextureView(context).apply { surfaceTextureListener = clock }
                     }, modifier = Modifier.fillMaxSize())
                 }
-                if (clock.ready && !session.showOriginal) PlumOverlay(session, film, export)
+                if (clock.ready && clock.hasFrame && !session.showOriginal) PlumOverlay(session, film, export)
             }
             if (clock.failed) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("这台设备暂时无法播放", color = Paper)
                     TextButton(onClick = { attempt++ }) { Text("重新播放", color = Blush) }
                 }
-            } else if (!clock.ready) CircularProgressIndicator(color = Paper)
+            } else if (!clock.ready || !clock.hasFrame) CircularProgressIndicator(color = Paper)
         }
         PlumTransport(session, clock)
     }
@@ -275,7 +283,7 @@ private fun PlumOverlay(session: PlumSession, film: PlumManifest, export: PlumEx
         val unit = min(width, height)
         val event = session.events.firstOrNull { it.active(ms) }
         if (petals != null) {
-            petals.draw(canvas, ms, width, height)
+            petals.draw(canvas, ms, width, height, event)
             if (event != null) {
                 val pick = targets[event.target] ?: return@Canvas
                 canvas.unfold(paint, film.pose(event, ms), event, session.photo(event.target),

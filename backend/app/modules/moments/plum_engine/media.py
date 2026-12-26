@@ -11,19 +11,21 @@ import av
 import imageio_ffmpeg
 import numpy as np
 
+from . import DEFAULT_CLIP_MS, MAX_CLIP_MS, MAX_IMAGE_BYTES, MAX_VIDEO_BYTES
+
 
 class MediaError(ValueError):
     """Only a fixed, safe message of this type may be shown to the user."""
 
 
-def local_file(name):
+def local_file(name, *, limit=MAX_IMAGE_BYTES):
     if not isinstance(name, str) or not name or Path(name).name != name or name in (".", ".."):
         raise MediaError("素材名称无效")
     path = Path.cwd() / name
     if not path.exists() or not S_ISREG(path.lstat().st_mode):
         raise MediaError("这份素材已不可用")
-    if not 0 < path.stat().st_size <= 48 * 1024**2:
-        raise MediaError("请使用 48 MiB 以内的有效附件")
+    if not 0 < path.stat().st_size <= limit:
+        raise MediaError(f"请使用 {limit // 1024**2} MiB 以内的有效附件")
     return path
 
 
@@ -65,11 +67,11 @@ def open_video(path):
 
 class Clip:
     def __init__(self, data):
-        self.path = local_file(data["source"])
+        self.path = local_file(data["source"], limit=MAX_VIDEO_BYTES)
         self.start = int(data.get("clip_start_ms", 0))
-        requested = int(data.get("duration_ms", 10000))
-        if not 0 <= self.start <= 86_400_000 or not 1 <= requested <= 10000:
-            raise MediaError("请选取不超过 10 秒的片段")
+        requested = int(data.get("duration_ms", DEFAULT_CLIP_MS))
+        if not 0 <= self.start <= 86_400_000 or not 1 <= requested <= MAX_CLIP_MS:
+            raise MediaError(f"请选取不超过 {MAX_CLIP_MS // 1000} 秒的片段")
         with open_video(self.path) as source:
             stream = source.streams.video[0]
             frame = next(source.decode(video=0), None)
@@ -178,8 +180,11 @@ class Clip:
         else:
             args += ["-map", "0:v:0", "-an"]
         part = Path("rendering.mp4")
+        # Cap difficult scenes (moving foliage, petals, noise). At 30 s the VBV
+        # budget plus stereo AAC leaves headroom below the original 48 MiB limit.
         args += ["-map_metadata", "-1", "-map_chapters", "-1", "-c:v", "libx264",
                  "-pix_fmt", "yuv420p", "-crf", "19", "-threads", "2", "-preset", "veryfast",
+                 "-maxrate:v", "10M", "-bufsize:v", "10M",
                  "-movflags", "+faststart", "-t", f"{self.duration / 1000:.6f}", str(part)]
         try:
             with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,

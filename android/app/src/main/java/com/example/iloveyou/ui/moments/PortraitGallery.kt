@@ -133,7 +133,9 @@ private fun Filmstrip(book: PortraitBook, records: List<PortraitTake>, current: 
                             cover = withContext(Dispatchers.Default) {
                                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                             }
-                        } catch (_: java.io.IOException) {
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
                             // A missing thumbnail does not disable the entry or its original photo.
                         }
                     }

@@ -15,11 +15,11 @@ class PetalTests(TestCase):
         self.pull = dict(start_ms=1500, origin=[.5, .48],
                          progress=[[1500, 0], [1700, .48], [2050, .48], [2250, 1]])
 
-    def frame(self, plan, time, width=360, height=640):
+    def frame(self, plan, time, width=360, height=640, event=None):
         surface = self.Surface(width, height)
         c = surface.getCanvas()
         c.clear(0)
-        plan.draw(c, time)
+        plan.draw(c, time, event)
         self.assertEqual(c.getSaveCount(), 1)
         return surface.makeImageSnapshot().toarray()
 
@@ -68,3 +68,39 @@ class PetalTests(TestCase):
             bloom = s.makeImageSnapshot().toarray()
             self.assertGreater((bud != blank).sum(), 1000)
             self.assertGreater((bloom != bud).sum(), 1000)
+
+    def test_late_card_keeps_centre_clear_and_replays_after_seek(self):
+        event = dict(x=.55, y=.53, w=.36, h=.25, style="bloom", gesture="reveal",
+                     start_ms=23000, end_ms=30000)
+        for width, height in [(360, 640), (640, 360), (360, 360)]:
+            p = self.Petals(width, height, [], [])
+            def image(ms, e=event):
+                return self.frame(p, ms, width, height, e)
+            self.assertFalse(image(23000).any())
+            shot = image(29000)
+            self.assertTrue(shot[:, :int(width*.22)].any())
+            self.assertFalse(shot[:, int(width*.30):].any())
+            self.assertFalse(image(30000).any())
+            self.assertFalse(image(1999).any())
+            self.assertEqual(shot.tobytes(), image(29000).tobytes())
+            self.assertNotEqual(shot.tobytes(), image(29000, dict(event, style="bud")).tobytes())
+            reflected = image(29000, dict(event, x=.1))
+            self.assertTrue(reflected[:, int(width*.78):].any())
+            self.assertFalse(reflected[:, :int(width*.7)].any())
+
+    def test_page_turn_petal_spray_follows_swipe_and_settles(self):
+        p = self.Petals(360, 640, [], [])
+        event = dict(x=.56, y=.57, w=.35, h=.27, style="bloom", gesture="reveal",
+                     start_ms=17000, end_ms=24000)
+        def image(ms, gesture):
+            return self.frame(p, ms, event=dict(event, gesture=gesture))
+        for direction in ("swipe_next", "swipe_prev"):
+            early = image(17400, direction)
+            diff = (early != image(17400, "reveal")).any(axis=2)
+            self.assertGreater(diff.sum(), 20)
+            self.assertFalse(diff[:220].any())  # no moving particles near the eyes
+            if direction == "swipe_next":
+                self.assertFalse(diff[:, 180:].any())
+            else:
+                self.assertFalse(diff[:, :180].any())
+            self.assertEqual(image(18900, direction).tobytes(), image(18900, "reveal").tobytes())

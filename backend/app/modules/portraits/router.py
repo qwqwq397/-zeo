@@ -13,8 +13,9 @@ from app.db.garden import Media, Moment
 from app.modules.auth.router import CurrentSession, Database, resume_change
 from app.modules.media.router import MEDIA_DIR
 from app.modules.portraits.archive import (
-    CONSENT, MAX_ACTIVE, MAX_GLB, PENDING, READABLE, CloudJob, Take, can_sample, expired, forget,
-    path_for, remaining, revoke_moment, source, unlink_files,
+    CONSENT, MAX_ACTIVE, MAX_GLB, PAID_CONSENT, PENDING, READABLE, CloudJob, Take,
+    can_sample, expired, forget, paid_continuation, path_for, remaining, revoke_moment,
+    source, unlink_files,
 )
 from app.modules.relationships.router import owned
 
@@ -47,7 +48,7 @@ class Selection(BaseModel):
     client_id: UUID
     captured_on: str = Field(pattern=r"^(?:[0-9]{4}(?:-[0-9]{2}-[0-9]{2})?)?$")
     frame: Frame
-    consent: Literal[CONSENT] | None = None
+    consent: Literal[CONSENT, PAID_CONSENT] | None = None
 
     @field_validator("captured_on")
     @classmethod
@@ -103,6 +104,7 @@ def timeline(rid: Relation, response: Response, db: Database, session: CurrentSe
         "name": person.display_name,
         "mode": "sample" if sandbox else "hunyuan" if capacity is not None else "disabled",
         "remaining": capacity or 0,
+        "paid_continuation": capacity is not None and paid_continuation(db),
         "items": [describe(take) for take, filename in rows if (MEDIA_DIR / filename).is_file()],
     }
 
@@ -133,15 +135,22 @@ def start(rid: Relation, data: Selection, db: Database, session: CurrentSession)
         capacity = remaining(db, uid)
         if capacity is None:
             raise HTTPException(503, "立体形象服务暂时不可用，照片未发出")
-        if data.consent != CONSENT:
+        paid = paid_continuation(db)
+        if not data.consent:
             raise HTTPException(422, "请先确认使用照片和生成额度")
+        if data.consent != (PAID_CONSENT if paid else CONSENT):
+            # The free count is only an estimate. The provider may bill sooner,
+            # so require the new notice even while local free slots remain.
+            if paid:
+                raise HTTPException(409, "请更新梅间并确认计费提示后再生成，照片未发出")
+            raise HTTPException(409, "生成方式已变更，请刷新并重新确认，照片未发出")
         owners = db.scalars(select(Relationship.owner_id).select_from(Take)
                             .join(Relationship, Relationship.id == Take.relationship_id)
                             .where(Take.sample.is_(False), Take.state.in_(("queued", "processing")))
                             .limit(MAX_ACTIVE)).all()
         if uid in owners:
             raise HTTPException(409, "你还有一个立体形象正在制作，请稍后再试")
-        if capacity < 1:
+        if capacity < 1 and not paid:
             raise HTTPException(429, "当前没有可用的生成额度，照片未发出")
         if len(owners) >= MAX_ACTIVE:
             raise HTTPException(409, "当前制作人数较多，请稍后再试。本次未消耗额度")
@@ -155,7 +164,7 @@ def start(rid: Relation, data: Selection, db: Database, session: CurrentSession)
                 captured_on=data.captured_on, client_id=str(data.client_id),
                 frame=data.frame.model_dump(), sample=sandbox)
     if not sandbox:
-        take.cloud = CloudJob(consent=CONSENT)
+        take.cloud = CloudJob(consent=data.consent)
     db.add(take)
     db.commit()
     return describe(take)

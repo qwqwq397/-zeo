@@ -18,6 +18,7 @@ MAX_GLB = 24 * 1024 * 1024
 PENDING = ("queued", "processing", "preview", "failed", "expired")
 READABLE = ("preview", "saved")
 CONSENT = "hy-3d-3.6-flash-v1"
+PAID_CONSENT = "hy-3d-3.6-flash-paid-v2"
 LEASE_TTL = timedelta(seconds=90)
 QUEUE_TTL = timedelta(minutes=5)
 MAX_ACTIVE = 3  # Bound accepted work while a remote job is taking a long time.
@@ -53,6 +54,26 @@ class SharedGenerator(Base):
 
     def available(self, now: datetime) -> bool:
         return not self.exhausted and now < self.expires_at
+
+
+class PaidContinuation(Base):
+    """A worker opt-in for one specific heartbeat. Older leases stay free-only."""
+
+    __tablename__ = "portrait_paid_continuation"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    heartbeat: Mapped[datetime]
+
+
+def paid_continuation(db: Session) -> bool:
+    # The API has no provider credentials or access to the worker's environment.
+    # The equality check prevents a stale flag surviving a worker downgrade.
+    if not BETA:
+        return False
+    return db.scalar(select(PaidContinuation.id)
+                     .join(SharedGenerator, SharedGenerator.id == PaidContinuation.id)
+                     .where(PaidContinuation.id == 1,
+                            PaidContinuation.heartbeat == SharedGenerator.heartbeat,
+                            PaidContinuation.heartbeat > utc_now() - LEASE_TTL)) is not None
 
 
 class CloudJob(Base):

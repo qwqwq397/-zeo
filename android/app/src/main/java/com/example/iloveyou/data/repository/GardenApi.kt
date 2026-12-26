@@ -76,11 +76,13 @@ class GardenApi(val userId: Long, private val token: AuthSession, private val ex
     suspend fun plumDelete(path: String): JSONObject =
         exchange(path, method = "DELETE", receive = ::readJson)
 
-    suspend fun plumDownload(path: String, destination: File) = withContext(Dispatchers.IO) {
+    suspend fun plumDownload(
+        path: String, destination: File, progress: ((Int) -> Unit)? = null
+    ) = withContext(Dispatchers.IO) {
         val parent = requireNotNull(destination.absoluteFile.parentFile).apply { mkdirs() }
         val temp = File.createTempFile("plum-", ".part", parent)
         try {
-            downloadPath(path, temp)
+            downloadPath(path, temp, progress, export = true)
             currentCoroutineContext().ensureActive()
             if (temp.length() == 0L || !temp.renameTo(destination)) throw IOException("保存失败，请重试")
         } finally {
@@ -110,6 +112,7 @@ class GardenApi(val userId: Long, private val token: AuthSession, private val ex
         return exchange("media", send = { connection ->
             val size = file.length()
             if (size <= 0) throw IOException("草稿文件已失效，请重新选择")
+            MomentLimits.checkOriginal(size, mime.startsWith("video/"))
             connection.setRequestProperty("Content-Type", mime)
             connection.setRequestProperty("X-Relationship-Id", rid.toString())
             connection.setRequestProperty("Idempotency-Key", key)
@@ -134,11 +137,16 @@ class GardenApi(val userId: Long, private val token: AuthSession, private val ex
     suspend fun download(id: Long, file: File, progress: ((Int) -> Unit)? = null) =
         downloadPath("media/$id", file, progress)
 
-    private suspend fun downloadPath(path: String, file: File, progress: ((Int) -> Unit)? = null) {
+    private suspend fun downloadPath(
+        path: String, file: File, progress: ((Int) -> Unit)? = null, export: Boolean = false
+    ) {
         val context = currentCoroutineContext()
         exchange(path) { connection ->
             val length = connection.contentLengthLong
+            val video = connection.contentType.orEmpty().startsWith("video/")
+            MomentLimits.checkDownload(length, video, export)
             var received = 0L
+            var reported = -1
             file.outputStream().use { output ->
                 connection.inputStream.use { input ->
                     val buffer = ByteArray(65536)
@@ -146,9 +154,16 @@ class GardenApi(val userId: Long, private val token: AuthSession, private val ex
                         context.ensureActive()
                         val count = input.read(buffer)
                         if (count < 0) break
-                        output.write(buffer, 0, count)
                         received += count
-                        if (length > 0) progress?.invoke((received * 100 / length).toInt().coerceIn(0, 100))
+                        MomentLimits.checkDownload(received, video, export)
+                        output.write(buffer, 0, count)
+                        if (length > 0 && progress != null) {
+                            val percent = (received * 100 / length).toInt().coerceIn(0, 100)
+                            if (percent != reported) {
+                                progress(percent)
+                                reported = percent
+                            }
+                        }
                     }
                 }
             }
@@ -178,7 +193,7 @@ class GardenApi(val userId: Long, private val token: AuthSession, private val ex
         val connection = authorizedConnection("media/$id", access)
         try {
             val end = start + count - 1
-            connection.readTimeout = 5000
+            connection.readTimeout = 10000
             connection.setRequestProperty("Accept-Encoding", "identity")
             connection.setRequestProperty("Range", "bytes=$start-$end")
             onConnect(connection)
@@ -187,6 +202,7 @@ class GardenApi(val userId: Long, private val token: AuthSession, private val ex
             if (status != HttpURLConnection.HTTP_PARTIAL) throw IOException("暂时无法预览短片")
             val range = connection.getHeaderField("Content-Range").orEmpty()
             val total = range.substringAfter('/').toLongOrNull() ?: throw IOException("短片长度无效")
+            MomentLimits.checkOriginal(total, video = true)
             val last = minOf(end, total - 1)
             if (total <= start || range != "bytes $start-$last/$total") throw IOException("短片分段无效")
             val data = ByteArray((last - start + 1).toInt())
@@ -201,7 +217,11 @@ class GardenApi(val userId: Long, private val token: AuthSession, private val ex
         val url = URL(BuildConfig.API_BASE + "/api/v1/" + path)
         return (url.openConnection() as HttpURLConnection).apply {
             connectTimeout = 5000
-            readTimeout = if (path.startsWith("film/")) 120000 else 45000
+            readTimeout = when {
+                path.startsWith("film/") || path == "media" || path.startsWith("media/") ||
+                    (path.startsWith("gesture-films/") && path.endsWith("/video")) -> 120000
+                else -> 45000
+            }
             instanceFollowRedirects = false
             useCaches = false
             setRequestProperty("Authorization", "Bearer $access")

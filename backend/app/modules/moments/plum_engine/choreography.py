@@ -201,34 +201,62 @@ def _automatic(clip, frames, count, tips, notices):
         pairs, palms = _track(clip, frames[lo:hi], tips)
         if not count:
             continue
-        pull = next((p for run in pairs if (p := _pull(run, clip))), None)
-        if not pull:
-            continue  # Neither an isolated swipe nor the passage of time opens a memory.
-        start, full = pull["start_ms"], pull["progress"][-1][0]
-        if not _readable(start, full, limit):
-            late = True
-            continue
-        entries.append([start, limit, selected, "reveal", pull])
-        pulls.append(pull)
-        for samples in palms:
-            turn = _turn(samples)
-            if not turn:
+        # Merge independent hand episodes in video time. A second deliberate pull
+        # can open a new page only after both hands have actually let go.
+        actions = []
+        for run in pairs:
+            p = _pull(run, clip)
+            if p:
+                actions.append((p["start_ms"], p["progress"][-1][0], 1, p))
+        for run in palms:
+            turn = _turn(run)
+            if turn:
+                actions.append((*turn, None))
+        start = full = None
+        for began, confirmed, delta, pull in sorted(actions, key=lambda a: a[0]):
+            if start is None:
+                if not pull:
+                    continue
+                target = selected
+            else:
+                target = selected + delta
+                if not 0 <= target < count or began < full + READ:
+                    continue
+                if pull and not _released(frames[lo:hi], full, began):
+                    continue
+            step = began if pull else max(confirmed, began + TAIL)
+            opened = confirmed if pull else step + 470
+            if start is not None and not _readable(start, full, step):
                 continue
-            began, confirmed, delta = turn
-            if began < full + READ or not 0 <= selected + delta < count:
+            if not _readable(step, opened, limit):
+                late |= pull is not None
                 continue
-            # The previous card starts closing no earlier than the palm's movement.
-            step = max(confirmed, began + TAIL)
-            if not _readable(step, step + 470, limit) or not _readable(start, full, step):
-                continue
-            entries[-1][1] = step
-            selected += delta
-            name = "swipe_next" if delta > 0 else "swipe_prev"
-            entries.append([step, limit, selected, name, None])
-            start, full = step, step + 470
+            if start is not None:
+                entries[-1][1] = step
+            if pull:
+                pulls.append(pull)
+            name = "reveal" if pull else ("swipe_next" if delta > 0 else "swipe_prev")
+            entries.append([step, limit, target, name, pull])
+            selected, start, full = target, step, opened
     if late:
         notices.append("拉开后剩余画面较短，可重选片段或手动放置回忆")
     return entries, pulls
+
+
+def _released(frames, after, before):
+    # A missed detection for a frame or two must not re-arm the spread gesture.
+    since = None
+    for f in frames:
+        if not after < f.ms < before:
+            continue
+        if sum(_point(h) is not None for h in f.hands) < 2:
+            if since is None:
+                since = f.ms
+            if f.ms - since >= 330:
+                return True
+        else:
+            since = None
+    return False
 
 
 def build(clip, frames, items, automatic, notices, get_aspect):
@@ -240,12 +268,14 @@ def build(clip, frames, items, automatic, notices, get_aspect):
 
     def arrange(entries):
         events = []
+        resting = None
         for start, end, index, action, pull in entries:
             item = items[index]
             full = pull["progress"][-1][0] if pull else start
             window = [f for f in frames if full <= f.ms < end]
             origin = pull["origin"] if pull else None
-            rect = place(clip, get_aspect(item), window, origin)
+            rect = place(clip, get_aspect(item), window, origin, resting)
+            resting = rect
             events.append(dict(target_moment_id=item["moment_id"], style=item["style"],
                                gesture=action, start_ms=start, end_ms=end,
                                x=rect[0], y=rect[1], w=rect[2], h=rect[3]))

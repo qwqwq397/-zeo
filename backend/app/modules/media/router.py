@@ -21,11 +21,12 @@ from app.db.database import db_path, engine, timestamp, utc_now
 from app.db.garden import Media, MediaReceipt, Moment
 from app.environment import BETA
 from app.modules.auth.router import CurrentSession, Database, resume_change
+from app.modules.moments.plum_engine import MAX_IMAGE_BYTES, MAX_VIDEO_BYTES
 from app.modules.relationships.router import owned
 
 router = APIRouter()
 MEDIA_DIR = db_path.parent / (db_path.name + ".media")
-MAX_BYTES = 48 * 1024 * 1024
+VIDEO_TYPES = frozenset(("video/mp4", "video/quicktime", "video/3gpp", "video/webm"))
 PROBE_LIMIT = anyio.CapacityLimiter(2)
 PROBE = Path(__file__).with_name("probe.py")
 
@@ -67,9 +68,9 @@ def probe(path: Path, mime: str) -> None:
         raise HTTPException(415, "影像受损、尺寸过大或格式不匹配，请换用 JPEG 或 H.264 MP4")
 
 
-def media_file() -> Path:
+def media_file(reserve: int = MAX_IMAGE_BYTES) -> Path:
     # Called by uploads and both copies seeded into a new demo garden.
-    if BETA and shutil.disk_usage(MEDIA_DIR).free < MAX_BYTES + int(
+    if BETA and shutil.disk_usage(MEDIA_DIR).free < reserve + int(
         os.getenv("MEIJIAN_MIN_FREE_BYTES", 512 * 1024**2)
     ):
         raise HTTPException(503, "测试服务器存储空间不足，请稍后重试")
@@ -115,9 +116,12 @@ def prepare_storage():
 
 @router.post("/media")
 async def upload(request: Request, db: Database, session: CurrentSession):
+    mime = request.headers.get("content-type", "").split(";")[0].lower().strip()
+    limit = MAX_VIDEO_BYTES if mime in VIDEO_TYPES else MAX_IMAGE_BYTES
+    too_large = f"请上传 {limit // 1024**2} MiB 以内的文件"
     size = request.headers.get("content-length")
-    if size and (not size.isdigit() or len(size) > 12 or int(size) > MAX_BYTES):
-        raise HTTPException(413, "请上传 48 MB 以内的文件")
+    if size and (not size.isascii() or not size.isdigit() or len(size) > 12 or int(size) > limit):
+        raise HTTPException(413, too_large)
     key = request.headers.get("idempotency-key")
     relation = request.headers.get("x-relationship-id")
     rid = None
@@ -128,8 +132,7 @@ async def upload(request: Request, db: Database, session: CurrentSession):
             raise HTTPException(422, "请同时提供有效的关系和上传标识")
         rid = int(relation)
         await anyio.to_thread.run_sync(owned, db, session.user_id, rid)
-    mime = request.headers.get("content-type", "").split(";")[0].lower().strip()
-    path = media_file()
+    path = media_file(limit)
     staging = path.with_suffix(".part")
     digest = hashlib.sha256()
     total = 0
@@ -176,8 +179,8 @@ async def upload(request: Request, db: Database, session: CurrentSession):
         async with await anyio.open_file(staging, "xb") as output:
             async for chunk in request.stream():
                 total += len(chunk)
-                if total > MAX_BYTES:
-                    raise HTTPException(413, "请上传 48 MB 以内的文件")
+                if total > limit:
+                    raise HTTPException(413, too_large)
                 signature.extend(chunk[:32 - len(signature)])
                 digest.update(chunk)
                 await output.write(chunk)

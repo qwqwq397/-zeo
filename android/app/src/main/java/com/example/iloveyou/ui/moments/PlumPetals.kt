@@ -131,12 +131,22 @@ internal class PlumPetals(film: PlumManifest) {
         cubicTo(-18f, -55f, 11f, -55f, 21f, -36f)
     }
     private val vein = Path().apply { moveTo(-12f, -37f); quadTo(-15f, -23f, 0f, -3f) }
+    private val fold = Path().apply {
+        moveTo(1f, -4f)
+        quadTo(5f, -25f, 19f, -38f)
+        quadTo(20f, -24f, 1f, -4f)
+        close()
+    }
     private val hues = arrayOf(
         intArrayOf(0xffffdacf.toInt(), 0xffff8a8e.toInt(), 0xffe93558.toInt(), 0xff981137.toInt()),
         intArrayOf(0xffffeecc.toInt(), 0xffffb9a6.toInt(), 0xfffb6380.toInt(), 0xffb21848.toInt())
     ).map { LinearGradient(-7f, -51f, 4f, -3f, it, null, Shader.TileMode.CLAMP) }
     private val halo = RadialGradient(0f, 0f, 1f,
         intArrayOf(0xffffe9aa.toInt(), 0x6affb357, 0x00ff9f71), null, Shader.TileMode.CLAMP)
+    private val edge = arrayOf(
+        intArrayOf(0xaffa8c75.toInt(), 0x6effbc82, 0x00ffad91),
+        intArrayOf(0xa67ec8bb.toInt(), 0x6badc8cd, 0x00aec8d1)
+    ).map { RadialGradient(0f, 0f, 1f, it, null, Shader.TileMode.CLAMP) }
     private val leaf = Path().apply {
         moveTo(-10f, 0f); quadTo(1f, -12f, 23f, -8f); quadTo(10f, 4f, -10f, 0f)
     }
@@ -183,6 +193,7 @@ internal class PlumPetals(film: PlumManifest) {
                 c.rotate(angles[i] + 15f * (1 - u))
                 c.scale((.30f + .70f*u) * (1 + (i%3) * .032f), (.23f + .77f*u) * (1 - .042f * (i%2)))
                 c.drawPath(petal, wash(hues[i%2], alpha))
+                c.drawPath(fold, tint(0x8d1035, .31f * alpha))
                 c.drawPath(petal, tint(0x981635, .73f * alpha, 1.75f))
                 c.drawPath(rim, tint(0xfff4d5, .85f * alpha, 1.85f))
                 c.drawPath(vein, tint(0xffdcc6, .46f * alpha, 1.25f))
@@ -190,7 +201,8 @@ internal class PlumPetals(film: PlumManifest) {
             }
             val center = ease((opened - .41f) / .48f)
             if (center > 0) {
-                c.drawCircle(0f, 0f, 12f * center, tint(0x930d36, alpha))
+                c.drawCircle(0f, 0f, 14f * center, tint(0x930d36, alpha))
+                c.drawCircle(0f, 0f, 7f * center, tint(0xff8340, alpha))
                 repeat(11) { j ->
                     c.rotate(360f/11)
                     val length = (23 - j%3*4) * center
@@ -203,18 +215,78 @@ internal class PlumPetals(film: PlumManifest) {
         c.restore()
     }
 
-    private fun drift(c: Canvas, x: Float, y: Float, angle: Float, alpha: Float) {
+    // Project the turning petal onto its midrib. The reverse catches more light.
+    private fun drift(c: Canvas, x: Float, y: Float, angle: Float, alpha: Float,
+                      size: Float, roll: Float, pale: Boolean = false) {
+        if (alpha < .014f) return
+        val depth = cos(roll)
         c.save()
         c.translate(x, y)
         c.rotate(angle)
-        c.scale(.22f, .31f)
-        c.drawPath(petal, wash(hues[0], alpha))
+        c.scale(size * (.16f + .62f * abs(depth)) / 50, size / 50)
+        c.translate(0f, 24f)
+        c.drawPath(petal, wash(hues[if (pale || depth < 0) 1 else 0], alpha))
+        c.drawPath(fold, tint(0xa6214b, .5f * alpha))
+        c.drawPath(rim, tint(0xffedd0, .82f * alpha, 3.1f))
         c.restore()
+    }
+
+    private fun spill(c: Canvas, x: Float, y: Float, age: Int, direction: Int, opacity: Float,
+                      count: Int, reach: Float, bud: Boolean = false) {
+        repeat(count) { j ->
+            val near = j % 3 == 0
+            val u = (age - j * 58) / (if (near) 1070f else 1430f)
+            if (u <= 0 || u >= 1) return@repeat
+            val alpha = opacity * (if (near) .91f else .66f) * ease(u * 5) * ease((1 - u) * 3)
+            val v = 1 - u
+            val gust = (1 - v*v*v) * (.44f + .17f * (j % 4))
+            val dx = direction * reach * gust + 26 * sin(u * 7 + j) * u
+            val dy = (if (near) 245 else 194) * u*u - (45 + 32*(j % 4)) * sin(PI.toFloat()*u)
+            drift(c, x + dx, y + dy, j * 63 + direction * u * 189, alpha,
+                if (near) 37f else 17f + (j % 2) * 5, u * 8 + j * 2, bud)
+            if (near) glow(c, x + dx*.78f, y + dy*.67f - 16, 12f, alpha*.8f)
+        }
     }
 
     fun seal(canvas: Canvas, x: Float, y: Float, radius: Float, opacity: Float, bud: Boolean) {
         glow(canvas, x, y, radius * 1.55f, opacity * .8f)
         flower(canvas, x, y, radius, opacity, -17f, bud = bud)
+    }
+
+    // Use the quieter edge opposite the card. Keep the centre untouched during reading.
+    private fun atmosphere(c: Canvas, ms: Int, event: PlumEvent) {
+        val age = ms - event.start
+        val left = event.end - ms
+        if (age <= 0 || left <= 0) return
+        val alpha = ease(age / 420f) * ease(left / 520f)
+        val side = if (event.x + event.w * .5f < .5f) 1 else -1
+        val edgeX = if (side > 0) w else 0f
+        val edgeY = h * .77f + 36 * sin(ms / 1200f)
+        c.save()
+        c.translate(edgeX, edgeY)
+        c.scale(275f, 407f)
+        c.drawCircle(0f, 0f, 1f, wash(edge[if (event.bud) 1 else 0],
+            alpha * (.29f + .06f * sin(ms / 850f))))
+        c.restore()
+        repeat(3) { j ->
+            val period = 2910 + j * 514
+            val u = ((ms + j * 1253) % period).toFloat() / period
+            val x = edgeX - side * (50 + j*38 + 31*sin(5*u+j))
+            val y = h * (.45f + .25f*u + .35f*u*u) + 38 * sin(6*u + j)
+            val a = alpha * sin(PI.toFloat()*u)
+            if (j == 1) glow(c, x, y, 19f, a * .64f)
+            else drift(c, x, y, 23 + u * 160 + j * 74, a * .52f, 19f + 5*j, 7*u + j, event.bud)
+        }
+        val direction = when (event.gesture) {
+            "swipe_next" -> -1
+            "swipe_prev" -> 1
+            else -> return
+        }
+        if (age < 1800) {
+            val y = (event.y + event.h * .67f).coerceIn(.58f, .81f)
+            spill(c, w * (.5f + .14f * direction), y * h, age, direction,
+                ease(left / 350f), 6, min(.34f * w, 408f), event.bud)
+        }
     }
 
     private fun sprig(c: Canvas, ms: Int, s: Spray, alpha: Float) {
@@ -232,7 +304,7 @@ internal class PlumPetals(film: PlumManifest) {
         }
         val age = ms - t
         if (age <= 0) return
-        val grow = ease(age / 260f)
+        val grow = ease(age / 290f)
         val x = s.root.x + (s.bloom.x-s.root.x)*grow
         val y = s.root.y + (s.bloom.y-s.root.y)*grow
         c.save()
@@ -241,24 +313,34 @@ internal class PlumPetals(film: PlumManifest) {
         c.scale(grow, grow)
         c.drawLine(0f, 0f, s.length, 0f, tint(0x572a38, alpha, 5f))
         repeat(2) { n ->
-            val u = s.length + if (n == 0) -18f else 25f
-            val dy = if (n == 0) -75f else 64f
-            c.drawLine(14f, 0f, u, dy, tint(0x572a38, alpha, 3f))
+            val u = s.length + if (n == 0) -17f else 36f
+            val dy = if (n == 0) -97f else 72f
+            val q = ease((age - (if (dy < 0) 120 else 218)) / 300f)
+            if (q <= 0) return@repeat
             c.save()
+            c.translate(14f, 0f)
+            c.scale(q, q)
+            c.translate(-14f, 0f)
+            filament.rewind()
+            filament.moveTo(14f, 0f)
+            filament.quadTo(u - 24, dy * .36f, u, dy)
+            c.drawPath(filament, tint(0x572a38, alpha, 4f))
+            c.drawPath(filament, tint(0xf9bc80, alpha * .65f, 1.4f))
             c.translate(u, dy)
             c.rotate(if (dy > 0) 72f else -28f)
+            c.drawLine(-3f, 0f, -20f, 17f, tint(0x572a38, alpha, 2f))
             c.drawPath(leaf, tint(0x546947, alpha))
-            flower(c, 0f, -10f, if (dy < 0) 19f else 15f, alpha, 10f, bud = true)
+            c.drawLine(0f, 0f, 16f, -6f, tint(0xe5d282, alpha * .86f, 1.6f))
+            flower(c, 0f, -10f, if (dy < 0) 22f else 17f, alpha, 10f, bud = true)
+            if (dy < 0) flower(c, -20f, 17f, 12f, alpha * .88f, -46f, bud = true)
             c.restore()
         }
         c.restore()
-        glow(c, x, y, 76f, .53f * grow * alpha)
-        flower(c, x, y, 56f, alpha, s.angle * .15f + 6*sin(age/370f), min(1f, age/450f))
-        repeat(3) { j ->
-            val u = (age - 670 - 87*j) / 665f
-            if (u > 0 && u < 1) drift(c, x+(j-1)*37+40*sin(u*4+j), y+66*u+106*u*u,
-                135*j+180*u, alpha*sin(PI.toFloat()*u))
-        }
+        glow(c, x, y, 96f, .54f * grow * alpha)
+        val swell = 1 + .075f * sin(PI.toFloat() * ease((age - 290) / 455f))
+        flower(c, x, y, 62 * swell, alpha, s.angle * .15f + 6*sin(age/370f), min(1f, age/475f))
+        val side = if (s.wood.last().x > s.wood.first().x) 1 else -1
+        spill(c, x, y, age - 405, side, alpha, 4, 113f)
     }
 
     private fun opening(c: Canvas, ms: Int, p: Opening, fingers: List<Point>) {
@@ -281,7 +363,8 @@ internal class PlumPetals(film: PlumManifest) {
                 ay = p.seed.y-y+ay*.35f
             }
             val arc = sin(PI.toFloat()*g)
-            drift(c, x+ax*(1-g)+arc*45*sin(theta), y+ay*(1-g)-arc*66, 60*k+228*g, .94f*arc)
+            drift(c, x+ax*(1-g)+arc*45*sin(theta), y+ay*(1-g)-arc*66, 60*k+228*g,
+                .94f*arc, 19f + 7 * (k % 2), k + 4*g)
         }
         if (fingers.size == 2) {
             val a = if (fingers[0].x < fingers[1].x) fingers[0] else fingers[1]
@@ -291,18 +374,30 @@ internal class PlumPetals(film: PlumManifest) {
             filament.quadTo((a.x+b.x)/2, (a.y+b.y)/2+39, b.x, b.y)
             c.drawPath(filament, tint(0x853733, .55f*g*tail, 4f))
             c.drawPath(filament, tint(0xffda88, .94f*g*tail, 2.2f))
-            flower(c, a.x - 20, a.y - 34, 31f, tail, -33f, ease(openBy*2))
-            flower(c, b.x + 20, b.y - 34, 31f, tail, 33f, ease(openBy*2))
+            flower(c, a.x - 27, a.y - 41, 39f, tail, -33f, ease(openBy*2))
+            flower(c, b.x + 27, b.y - 41, 39f, tail, 33f, ease(openBy*2))
+            for (side in -1..1 step 2) repeat(2) { j ->
+                val t = openBy * 1.24f - j*.2f
+                if (t > 0 && t < 1) {
+                    val k = .5f + side*.5f*t
+                    val px = a.x + (b.x - a.x)*k
+                    val py = a.y + (b.y - a.y)*k + 78*k*(1-k)
+                    val opacity = sin(PI.toFloat()*t) * tail
+                    glow(c, px, py, 16f, opacity)
+                    c.drawCircle(px, py, 3f, tint(0xfff7d2, opacity))
+                }
+            }
         }
-        glow(c, x, y, 86f, g*(1-openBy))
-        flower(c, x, y, 48f, (1-openBy)*tail, -28+g*26, g)
+        glow(c, x, y, 98f, g*(1-openBy))
+        flower(c, x, y, 55f, (1-openBy)*tail, -28+g*26, g)
     }
 
-    fun draw(canvas: Canvas, ms: Int, width: Float, height: Float) {
+    fun draw(canvas: Canvas, ms: Int, width: Float, height: Float, event: PlumEvent? = null) {
         val scale = min(width, height) / 1000f
         if (scale <= 0f) return
         canvas.save()
         canvas.scale(scale, scale)
+        if (event != null) atmosphere(canvas, ms, event)
         val fingers = mutableListOf<Point>()
         for (line in lines) {
             if (ms !in line.first().ms..(line.last().ms+108)) continue

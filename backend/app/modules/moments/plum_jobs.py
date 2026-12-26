@@ -17,6 +17,7 @@ from app.db.garden import Media, Moment
 from app.modules.auth.router import CurrentSession, Database, resume_change
 from app.modules.media.router import MEDIA_DIR
 from app.modules.moments.film import sources_for
+from app.modules.moments.plum_engine import DEFAULT_CLIP_MS, MAX_CLIP_MS
 from app.modules.relationships.router import owned
 
 router = APIRouter()
@@ -78,7 +79,7 @@ class Selection(Input):
     mode: Literal["manual", "auto", "flowers"] = "auto"
     effect_version: int = Field(default=1, strict=True, ge=1, le=2)
     clip_start_ms: int = Field(default=0, strict=True, ge=0, le=86_400_000)
-    duration_ms: int = Field(default=10000, strict=True, ge=300, le=10000)
+    duration_ms: int = Field(default=DEFAULT_CLIP_MS, strict=True, ge=300, le=MAX_CLIP_MS)
 
     @model_validator(mode="after")
     def validate_selection(self):

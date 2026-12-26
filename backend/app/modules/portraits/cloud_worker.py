@@ -19,8 +19,9 @@ from app.db.database import Relationship, begin_change, engine, utc_now
 from app.environment import BETA
 from app.modules.portraits import tencent
 from app.modules.portraits.archive import (
-    CONSENT, MAX_ACTIVE, MAX_GLB, QUEUE_TTL, REMOTE_TTL, ROOT, Generator, SampleGarden,
-    SharedGenerator, Take, forget, path_for, source, unlink_files, used_attempts,
+    CONSENT, MAX_ACTIVE, MAX_GLB, PAID_CONSENT, QUEUE_TTL, REMOTE_TTL, ROOT, Generator,
+    PaidContinuation, SampleGarden, SharedGenerator, Take, forget, paid_continuation,
+    path_for, source, unlink_files, used_attempts,
 )
 from app.modules.portraits.glb import check_model
 from app.modules.portraits.worker import crop, jpeg, stage
@@ -30,6 +31,10 @@ ACTIVE = ("queued", "processing")
 UNKNOWN = "暂时无法确认提交结果，已停止重试，请勿重复生成"
 TIMEOUT = "未能及时取回立体形象，本次可能已消耗额度"
 MODELS = ROOT / "models"
+
+
+def paid_enabled() -> bool:
+    return BETA and os.environ.get("MEIJIAN_PORTRAIT_PAID_CONTINUATION") == "1"
 
 
 @contextmanager
@@ -53,7 +58,7 @@ def _current(db: Session, uid: int, key: str) -> tuple[Take, Path] | None:
     if not take or take.sample or take.state not in ACTIVE:
         return None
     job = take.cloud
-    if (not job or job.consent != CONSENT or db.get(SampleGarden, uid)
+    if (not job or job.consent not in (CONSENT, PAID_CONSENT) or db.get(SampleGarden, uid)
             or db.scalar(select(Relationship.owner_id).where(Relationship.id == take.relationship_id)) != uid):
         _fail(take, "生成授权已变更，请重新打开档案")
         return None
@@ -128,15 +133,20 @@ def _submit(uid: int, key: str, limit: int, secret: str, stop: Event) -> None:
         take, _ = current
         if take.state != "queued" or take.cloud.submitted_at:
             return
+        paid = paid_enabled()
+        if (paid != paid_continuation(db)
+                or take.cloud.consent != (PAID_CONSENT if paid else CONSENT)):
+            _fail(take, "生成方式已变更，请重新确认计费提示，照片未发出")
+            return
         # This job already holds a reservation. Check the actual ledger, not
         # remaining(), which also subtracts reservations (including this one).
-        if BETA:
+        if BETA and not paid:
             pool = db.get(SharedGenerator, 1)
             if not pool or not pool.available(utc_now()):
                 _fail(take, "免费生成额度已不可用，照片未发出")
                 return
             limit = min(limit, pool.max_attempts)
-        if used_attempts(db) >= limit:
+        if not paid and used_attempts(db) >= limit:
             _fail(take, "生成额度已用完，照片未发出")
             return
         take.state = "processing"
@@ -214,7 +224,10 @@ def step(allowed_uid: int | None, limit: int, secret: str, stop: Event,
                     pool.exhausted = True
             current = _current(db, uid, key)
             if current:
-                _fail(current[0], exc.message, exc.uncertain)
+                message = exc.message
+                if paid_enabled() and isinstance(exc, tencent.QuotaExhausted):
+                    message = "云端额度不足或按量计费尚未开通，请联系管理员处理后重新生成"
+                _fail(current[0], message, exc.uncertain)
     except Exception as exc:
         LOG.warning("Portrait processing stopped (%s)", type(exc).__name__)
         with writing() as db:
@@ -255,6 +268,8 @@ def run(uid: int | None, limit: int, secret: str, active: Callable[[], bool],
                                 pool.exhausted = False
                             pool.expires_at, pool.max_attempts = free_until, limit
                             pool.heartbeat = utc_now()
+                            if paid_enabled():
+                                db.merge(PaidContinuation(id=1, heartbeat=pool.heartbeat))
                         else:
                             db.merge(Generator(id=1, user_id=uid, max_attempts=limit, heartbeat=utc_now()))
                     if not beat:

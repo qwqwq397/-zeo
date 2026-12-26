@@ -3,6 +3,7 @@ package com.example.iloveyou.ui.moments
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.SystemClock
 import androidx.compose.runtime.*
 import androidx.lifecycle.ViewModel
 import com.example.iloveyou.data.repository.GardenApi
@@ -73,8 +74,7 @@ internal class PlumSession(
     val canUndo get() = undo != null
 
     var picks by mutableStateOf(listOf<PlumPick>())
-    var clipStart by mutableIntStateOf(0)
-    var clipDuration by mutableIntStateOf(10000)
+    var clip by mutableStateOf(PlumClip())
     var manual by mutableStateOf(false)
     var busy by mutableStateOf<PlumProgress?>(null)
         private set
@@ -169,7 +169,10 @@ internal class PlumSession(
     }
 
     private suspend fun awaitTask(render: Boolean) {
-        repeat(600) {
+        // A 30 s piece can take six minutes per pass, in addition to queue time.
+        // On timeout the job ID survives so Retry polls the same job.
+        val until = SystemClock.elapsedRealtime() + 15 * 60_000L
+        while (SystemClock.elapsedRealtime() < until) {
             val data = api.plumGet(taskPath())
             val state = data.getString("state")
             val progress = data.optInt("progress").coerceIn(0, 100)
@@ -194,9 +197,9 @@ internal class PlumSession(
                 else -> throw IOException("任务状态异常，请重试")
             }
             busy = PlumProgress(hint ?: label, progress)
-            delay(900)
+            delay(if (state == "queued") 1800L else 900L)
         }
-        throw IOException("制作时间较长，请稍后继续查看进度")
+        throw IOException("制作时间较长，点「重试」继续查看同一任务的进度。")
     }
 
     suspend fun checkSaved() {
@@ -245,8 +248,7 @@ internal class PlumSession(
             val film = PlumManifest.read(data, targets)
             picks = targets
             manual = saved.optString("mode") == "manual"
-            clipStart = film.offset
-            clipDuration = film.duration.coerceIn(300, 10000)
+            clip = PlumClip(film.offset, film.duration)
             loadPreview(data)
             savedCount = events.size
         }
@@ -277,7 +279,7 @@ internal class PlumSession(
             .put("items", JSONArray(picks.map { it.request() }))
             .put("mode", mode)
             .put("effect_version", 2)
-            .put("clip_start_ms", clipStart).put("duration_ms", clipDuration)
+            .put("clip_start_ms", clip.start).put("duration_ms", clip.duration)
         if (lastSelection != body.toString()) {
             forgetJob()
             lastSelection = body.toString()
@@ -359,7 +361,10 @@ internal class PlumSession(
         busy = PlumProgress("正在取回私有成片")
         val file = File(directory, "movie-${UUID.randomUUID()}.mp4")
         try {
-            api.plumDownload(taskPath() + "/video", file)
+            val owner = currentCoroutineContext()
+            api.plumDownload(taskPath() + "/video", file) { percent ->
+                if (owner.isActive) busy = PlumProgress("正在取回私有成片", percent)
+            }
             check(file.length() > 0L)
             if (applyAvailability(api.plumGet(taskPath() + "/manifest"))) return
             currentCoroutineContext().ensureActive()

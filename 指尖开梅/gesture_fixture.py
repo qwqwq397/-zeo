@@ -14,7 +14,7 @@ import imageio_ffmpeg
 from art import draw, ease, export, flat, grad, nail, open_hand, shape, sleeve, stage
 
 
-def pinch(c, x, mirror, opening):
+def pinch(c, x, mirror, opening, cuff=sleeve):
     """拇、食指相向弯曲，其他手指伸展。坐标是插画设计值，不传入模型。"""
     c.save()
     c.translate(x, 606)
@@ -54,7 +54,7 @@ def pinch(c, x, mirror, opening):
     for i in range(4):
         crease = shape((-48 + 41*i, -151 + i*5), (-35 + 36*i, -95, -16 + 14*i, -27))
         draw(c, crease, flat("bf7a6e", .18, 3))
-    sleeve(c)
+    cuff(c)
     c.restore()
 
 

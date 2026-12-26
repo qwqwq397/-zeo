@@ -40,6 +40,25 @@ def plan(frames, duration=CLIP.duration, items=ITEMS, auto=True, notices=None):
 
 
 class Choreography(TestCase):
+    def test_long_take_rearms_after_release_and_supports_both_swipe_directions(self):
+        items = ITEMS + [dict(moment_id=3, style="bloom", text="later")]
+        frames = pull(start=1400) + wave(5700)
+        frames += [Frame(i, [], []) for i in range(8000, 10500, 67)]
+        frames += pull(start=12400) + wave(18000, direction=1)
+        film = plan(frames, duration=30000, items=items)
+        self.assertEqual([(e["gesture"], e["target_moment_id"]) for e in film["events"]],
+                         [("reveal", 1), ("swipe_next", 2), ("reveal", 3), ("swipe_prev", 2)])
+        self.assertEqual(len(film["pulls"]), 2)
+        self.assertEqual(film["events"][-1]["end_ms"], 30000)
+        self.assertEqual(len(plan(pull() + pull(start=7000), duration=25000)["events"]), 1)
+        self.assertEqual(len(plan(frames, duration=25000, items=ITEMS[:1])["events"]), 1)
+
+    def test_two_clear_shoulders_allow_different_resting_positions(self):
+        first = place(CLIP, 1.3, [], None)
+        second = place(CLIP, 1.3, [], None, first)
+        self.assertLess(overlap(first, second), .25)
+        self.assertEqual(first[2:], second[2:])
+
     def test_two_modes_ten_different_scales_and_trajectories(self):
         for kind in ("pinch", "point"):
             for i in range(10):

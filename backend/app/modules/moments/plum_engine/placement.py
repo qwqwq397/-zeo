@@ -39,7 +39,7 @@ def _clutter(rect, grids):
     return sum(abs(v - mean) for v in values) / (255 * len(values))
 
 
-def place(clip, aspect, frames, origin):
+def place(clip, aspect, frames, origin, previous=None):
     """Coordinate spaces: source pixels for hands, unit square for all rectangles."""
     faces, fingers, palms, grids = _scene(clip, frames)
     portrait = clip.width < clip.height
@@ -61,6 +61,10 @@ def place(clip, aspect, frames, origin):
                 cost = .42 * (1 - scale) + .42 * (v - shelf) ** 2
                 cost += .12 * (u - ax) ** 2 + .35 * (abs(u - .5) - .19) ** 2
                 cost += .02 * abs(u - shoulder) + .15 * _clutter(rect, grids)
+                # Give the previous image a little breathing room. This is only
+                # a tie-breaker: fingers and facial features outweigh variation.
+                if previous is not None:
+                    cost += .044 * overlap(rect, previous)
                 for boxes, peak, sustained in ((faces, 1.2, 3.), (fingers, .23, 1.), (palms, .08, .28)):
                     if boxes:
                         covers = [overlap(rect, box) for box in boxes]

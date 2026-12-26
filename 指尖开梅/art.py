@@ -164,7 +164,7 @@ def nail(c,x,y,deg=0,scale=1):
     draw(c,shape((-6,2),(-7,-8,-3,-9)),flat('fff7ee',.86,2.5))
     c.restore()
 
-def open_hand(c,x,y,deg=0,s=1,mirror=False):
+def open_hand(c,x,y,deg=0,s=1,mirror=False,cuff=sleeve):
     """张开的五指。此插画也作为模型独立检测的输入。"""
     c.save();c.translate(x,y);c.rotate(deg);c.scale(-s if mirror else s,s)
     draw(c,shape((-53,70),(-55,22,-52,-6,-68,-43),(-91,-81,-94,-115,-121,-144),
@@ -188,7 +188,7 @@ def open_hand(c,x,y,deg=0,s=1,mirror=False):
         c.restore()
     for i in range(4):
         draw(c,shape((-48+41*i,-151+i*5),(-35+36*i,-95,-16+14*i,-27)),flat('bf7a6e',.18,3))
-    sleeve(c)
+    cuff(c)
     c.restore()
 
 def stage(c,t):

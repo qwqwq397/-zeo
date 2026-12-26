@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 
 from app.db.database import begin_change, engine
 from app.modules.moments.film import stage
+from app.modules.moments.plum_engine import MAX_EXPORT_BYTES
 from app.modules.moments.plum_jobs import ROOT, Card, Job, checked_cards, refresh
 
 LOG = logging.getLogger(__name__)
@@ -78,7 +79,7 @@ def prepare(folder, key):
                                       image=stage(image, folder, index) if image else None))
         (folder / "input.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         db.commit()
-        return True
+        return data["duration_ms"]
 
 
 def heartbeat(key, progress):
@@ -104,7 +105,7 @@ def finish(key, folder=None, error=None):
             job.state, job.detail = "failed", error
         elif job.export:
             path = folder / "output.mp4"
-            if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= 48 * 1024**2:
+            if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= MAX_EXPORT_BYTES:
                 raise ValueError("invalid video output")
             path.replace(job.video)
             job.state = "done"
@@ -124,7 +125,8 @@ def finish(key, folder=None, error=None):
 def render(key, folder, stop):
     if shutil.disk_usage(ROOT).free < int(os.getenv("MEIJIAN_MIN_FREE_BYTES", 512 * 1024**2)):
         return finish(key, error="存储空间不足，请稍后制作")
-    if not prepare(folder, key):
+    duration_ms = prepare(folder, key)
+    if not duration_ms:
         return
     env = {k: os.environ[k] for k in CHILD_ENV if k in os.environ}
     env.update(PATH="/usr/bin:/bin", PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1",
@@ -135,7 +137,9 @@ def render(key, folder, stop):
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL)
     try:
-        timeout = monotonic() + 150
+        # Retain the old allowance on short jobs. Longer clips on a CPU-only
+        # server have up to six minutes per pass. Cancellation is still immediate.
+        timeout = monotonic() + min(360, max(150, 12 * duration_ms / 1000))
         while process.poll() is None:
             if stop.wait(.35):
                 return

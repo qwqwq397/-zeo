@@ -20,7 +20,7 @@ def jpeg_at_limit():
     # Valid JPEG comment segments before the image payload, streamed in small chunks.
     original = (Path(__file__).resolve().parents[1] / "demo.jpg").read_bytes()
     yield original[:2]
-    room = router.MAX_BYTES - len(original)
+    room = router.MAX_IMAGE_BYTES - len(original)
     while room:
         n = min(room, 65536)
         if 0 < room - n < 4:
@@ -28,6 +28,19 @@ def jpeg_at_limit():
         yield b"\xff\xfe" + (n - 2).to_bytes(2, "big") + bytes(n - 4)
         room -= n
     yield original[2:]
+
+
+def mp4_at_limit():
+    # One legitimate MP4 free-space box. Keep memory bounded like a real upload.
+    original = (Path(__file__).resolve().parents[1] / "demo-hand.mp4").read_bytes()
+    yield original
+    room = router.MAX_VIDEO_BYTES - len(original)
+    yield room.to_bytes(4, "big") + b"free"
+    block = bytes(1024**2)
+    whole, tail = divmod(room - 8, len(block))
+    for _ in range(whole):
+        yield block
+    yield block[:tail]
 
 
 class UploadBoundary(unittest.IsolatedAsyncioTestCase):
@@ -44,7 +57,7 @@ class UploadBoundary(unittest.IsolatedAsyncioTestCase):
         self.db.add_all([User(id=1, username="fixture", password_hash="none"), self.login])
         self.db.commit()
 
-    def request(self, chunks, *, cancel=False):
+    def request(self, chunks, *, cancel=False, mime=b"image/jpeg", size=None):
         parts = iter(chunks)
 
         async def receive():
@@ -53,7 +66,10 @@ class UploadBoundary(unittest.IsolatedAsyncioTestCase):
                 return {"type": "http.disconnect"}
             return {"type": "http.request", "body": data or b"", "more_body": data is not None}
 
-        scope = {"type": "http", "headers": [(b"content-type", b"image/jpeg")]}
+        headers = [(b"content-type", mime)]
+        if size is not None:
+            headers.append((b"content-length", str(size).encode("ascii")))
+        scope = {"type": "http", "headers": headers}
         return router.upload(Request(scope, receive), self.db, self.login)
 
     async def test_exact_limit_is_valid(self):
@@ -61,6 +77,24 @@ class UploadBoundary(unittest.IsolatedAsyncioTestCase):
         saved = self.db.get(Media, reply["id"])
         self.assertEqual((self.folder / saved.filename).stat().st_size, 48 * 1024**2)
         self.assertFalse(list(self.folder.glob("*.part")))
+
+    async def test_video_limit_validates_both_announced_and_streamed_sizes(self):
+        cap = 128 * 1024**2
+        block = bytes(1024**2)
+        for request in (
+            self.request([], mime=b"video/mp4", size=cap + 1),
+            self.request([block] * 128 + [b"0"], mime=b"video/mp4"),
+            self.request([], mime=b"image/png", size=48 * 1024**2 + 1),
+        ):
+            with self.assertRaises(HTTPException) as error:
+                await request
+            self.assertEqual(error.exception.status_code, 413)
+            self.assertFalse(list(self.folder.glob("*.part")))
+            self.assertFalse(list(self.folder.glob("*.asset")))
+        reply = await self.request(mp4_at_limit(), mime=b"video/mp4", size=cap)
+        saved = self.db.get(Media, reply["id"])
+        self.assertEqual((self.folder / saved.filename).stat().st_size, cap)
+        self.assertEqual(saved.mime, "video/mp4")
 
     async def test_one_byte_over_and_disconnect_discard_staging(self):
         block = bytes(1024**2)

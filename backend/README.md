@@ -1,4 +1,6 @@
-# 我爱你 · 梅间 1.4.0 后端
+# 我爱你 · 梅间 1.4.3 后端
+
+手势视频可选至多 30 秒，兼容旧客户端省略 `duration_ms` 时的 10 秒默认值。相机请求录制 30 秒，导入更长原视频后可选片段。导出 MP4 上限仍为 48 MiB。网关与 API 的上传配置要一起更新。见[长片验证](../验证记录.md)和[手势测试脚本](deploy/verify_long_plum.py)。
 
 安卓展示版通过 HTTPS 连接独立的 Ubuntu 服务，手机无需开启 Mac。1.4.0 支持普通账号恢复登录。旧版客户端和示例花园沿用 24 小时会话。更新步骤见[内测服务升级](#内测服务升级)，环境说明见[内测交付](../内测交付.md)。
 
@@ -65,7 +67,7 @@ python3.14 -m venv .venv
 | GET、POST `/profile-extras/{subject}` | 0 为本人，其他为关系 ID。单独读取或保存造型、衣橱、标签和榜样标记，参见[双人画像](#双人画像) |
 | GET、POST `/practices/{rid}` | 读取本关系的练习列表 `items` 或新建一项练习 |
 | POST `/practices/{rid}/{practice_id}/events` | 关联点滴、更新进度、修改目标或删除练习，参见[练习与点滴](#练习与点滴) |
-| POST `/media`、GET `/media/{id}` | 原始二进制请求体，设置准确的 Content-Type。上限 48 MiB，返回 `id`。下载支持 Range |
+| POST `/media`、GET `/media/{id}` | 原始二进制请求体，设置准确的 Content-Type。视频上限 128 MiB，图片上限 48 MiB，返回 `id`。下载支持 Range |
 | POST `/moments/{rid}` | 类型 `kind` 为 `daily`、`sweet` 或 `conflict`。文字 `text` 和附件 `media_id` 至少一项，`effect` 记录展示效果。`client_id` 是本次发帖唯一标识，重试时连同原内容重发 |
 | POST `/moments/{mid}/repair`、`/moments/{mid}/delete` | 矛盾记录可写入 `repair`。删除时清空内容并清除绑定的媒体，保留幂等键防止迟到的重试恢复原文 |
 | POST `/film/{rid}` | 仅用于 Mac 小影，手机内测服务未开放。按 `ids` 顺序选取 1 到 5 条不同的点滴。可选 `title` 最长 24 字，`captions` 默认开启，成功直接返回 `video/mp4` |
@@ -151,15 +153,15 @@ export PLUM_MODEL_DIR="$PWD/var/plum/models"
 | 操作 | 行为 |
 | --- | --- |
 | GET `/relationships/{rid}/moments?photos_only=true` | 用原帖分页规则选取照片，沿用原有游标 |
-| GET `/relationships/{rid}/portraits` | 返回模式 `sample`、`disabled` 或 `hunyuan`，以及任务、收藏和本库剩余次数 `remaining`。该数字不读取腾讯云余额。日期支持年月日、年份、空串 |
-| POST `/relationships/{rid}/portraits` | 带上 `client_id`（UUID）、`moment_id`、`media_id`、`captured_on` 和 `frame`。构图含顺时针 `rotation` 和旋转后归一化 `left, top, right, bottom`。真实模式另需单次确认 `consent=hy-3d-3.6-flash-v1`，示例不得传。相同请求复用原 UUID 并返回 202 |
+| GET `/relationships/{rid}/portraits` | 返回模式 `sample`、`disabled` 或 `hunyuan`，以及任务、收藏和预计剩余免费次数 `remaining` 和是否允许用尽后继续 `paid_continuation`。该数字不读取腾讯云余额。日期支持年月日、年份、空串 |
+| POST `/relationships/{rid}/portraits` | 带上 `client_id`（UUID）、`moment_id`、`media_id`、`captured_on` 和 `frame`。构图含顺时针 `rotation` 和旋转后归一化 `left, top, right, bottom`。真实模式需要单次确认。启用按量继续时展示费用提示并发送 `consent=hy-3d-3.6-flash-paid-v2`，仅限免费时用 `hy-3d-3.6-flash-v1`。示例不得传。相同请求复用原 UUID 并返回 202 |
 | GET `/relationships/{rid}/portraits/{key}` | 读取同一次任务的最新状态。预览最长保留 24 小时 |
 | GET `/relationships/{rid}/portraits/{key}/cover` 或 `/model` | 重新核对原帖、图片和账号后返回私有 JPEG 封面或自包含 GLB。只允许读取待预览及已保存的文件 |
 | POST `/relationships/{rid}/portraits/{key}/save` | 确认收藏，用新版本替换同一原帖的旧收藏 |
 | POST `/relationships/{rid}/portraits/{key}/discard` | 取消任务或丢弃本次预览，保留旧收藏 |
 | POST `/relationships/{rid}/portraits/{key}/delete` | 删除本档案及其待处理版本，保留原帖。删除原帖时也会联动撤销档案 |
 
-手机内测版对所有注册账号开放。每个账号同时最多一份，最多三份在途。工作进程按任务逐一核对照片和点滴归属，再轮询各自的远端任务。共享次数在提交前预留，发出时转入累计账本。达到上限、到期或服务商明确提示余额不足时暂停新提交。
+手机内测版对所有注册账号开放。每个账号同时最多一份，最多三份在途。工作进程按任务逐一核对照片和点滴归属，再轮询各自的远端任务。共享次数在提交前预留，发出时转入累计账本。默认在达到上限、到期或云端额度耗尽时暂停。内测进程设置 `MEIJIAN_PORTRAIT_PAID_CONTINUATION=1` 后，`portrait_paid_continuation` 记录与共享进程一致的心跳，免费计数归零时仍允许新提交。旧客户端提交会返回 409，提示升级。腾讯云按量服务由管理员另行开通，云端拒绝不会自动重发。
 
 启动时自动建表。在原有 `portrait_sample_gardens` 和 `portrait_takes` 之外增加 `portrait_shared_generator`（内测共享额度、截止时间、停用状态与心跳）、`portrait_generator`（本机单账号心跳）与 `portrait_cloud_jobs`（授权版本、后台阶段、提交时间、任务 ID），已有档案无需重建。对外只返回阶段 `phase`，不返回供应商任务编号和签名链接。接收响应前先持久化提交标记。已取得任务 ID 时重启只查进度，未取得时按受理不明处理。未发出的任务在 5 分钟后失效。预览最长 24 小时，保存后可继续回看。
 
